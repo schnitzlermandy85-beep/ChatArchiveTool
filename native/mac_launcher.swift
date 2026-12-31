@@ -1,5 +1,5 @@
 // AppKit owns the application lifecycle; the frozen Python worker owns exports.
-// A browser tab is a view, so closing it must not discard a running task.
+// Closing the workspace hides the view without interrupting the worker.
 import AppKit
 import Darwin
 
@@ -24,10 +24,12 @@ func authorizeWeChat(_ args: [String]) -> Never {
     exit(0)
 }
 
+@MainActor
 final class Launcher: NSObject, NSApplicationDelegate {
     let worker: URL
     let testMode: Bool
     let session: URL
+    var workspace: ArchiveWindow?
     var process: Process?
     var timer: Timer?
     var status: NSStatusItem?
@@ -50,6 +52,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let show = NSMenuItem(title: "打开聊天档案", action: #selector(showWindow), keyEquivalent: "")
         show.target = self; menu.addItem(show)
+        menu.addItem(browserItem())
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出 ChatArchiveTool", action: #selector(quitApp), keyEquivalent: "")
         quit.target = self; menu.addItem(quit)
@@ -68,7 +71,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
         process = child
         do {
             try child.run()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in self?.pollReady() }
+            timer = Timer.scheduledTimer(timeInterval: 0.15, target: self,
+                                         selector: #selector(pollReady(_:)), userInfo: nil, repeats: true)
         } catch {
             report("无法启动聊天工具", error.localizedDescription)
             finish()
@@ -80,23 +84,47 @@ final class Launcher: NSObject, NSApplicationDelegate {
         return true
     }
 
-    @objc func showWindow() {
-        guard !stopping, let url = currentURL else { return } // startup poll opens when ready
-        if testMode {
-            opens += 1
-            recordTest()
-        } else if !NSWorkspace.shared.open(url) {
-            report("浏览器未能打开", "工具已启动，可将此地址复制到浏览器：\n" + url.absoluteString)
+    private func browserItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "在浏览器中打开", action: #selector(showBrowser), keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc func showBrowser() {
+        if let url = currentURL { openBrowser(url) }
+    }
+
+    func openBrowser(_ url: URL) {
+        guard !stopping else { return }
+        if !NSWorkspace.shared.open(url) {
+            report("浏览器未能打开", "请将此地址复制到浏览器中打开。\n" + url.absoluteString)
         }
     }
 
-    func pollReady() {
+    @objc func showWindow() {
+        guard !stopping, let url = currentURL, let routes = WindowRoutes(url) else { return }
+        if testMode {
+            opens += 1
+            recordTest()
+            return
+        }
+        if workspace == nil {
+            let pane = ArchiveWindow(routes: routes) { [weak self] url in self?.openBrowser(url) }
+            let quit = NSMenuItem(title: "退出聊天档案", action: #selector(quitApp), keyEquivalent: "q")
+            quit.target = self
+            pane.installMenus(browser: browserItem(), quit: quit)
+            workspace = pane
+        }
+        workspace?.show()
+    }
+
+    @objc func pollReady(_ timerEvent: Timer) {
         guard !stopping else { return }
         let ready = session.appendingPathComponent("ready.json")
         if let data = try? Data(contentsOf: ready),
            let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let address = value["url"] as? String, let url = URL(string: address),
-           url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
+           WindowRoutes(url) != nil,
            value["pid"] as? Int32 == process?.processIdentifier {
             timer?.invalidate(); timer = nil
             currentURL = url
@@ -183,23 +211,30 @@ final class Launcher: NSObject, NSApplicationDelegate {
     }
 }
 
-let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-let worker = executable.deletingLastPathComponent().appendingPathComponent("ChatArchiveToolBackend")
-let args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
-if args.first == "--wechat-admin" { authorizeWeChat(Array(args.dropFirst())) }
-if !args.isEmpty && args != ["--launcher-test"] {
-    // CLI checks/helpers keep their exit status and PID; never start the AppKit shell.
-    let values = ([worker.path] + args).map { strdup($0) } + [nil]
-    values.withUnsafeBufferPointer { buffer in _ = execv(worker.path, buffer.baseAddress!) }
-    perror("ChatArchiveToolBackend"); exit(1)
-}
-let application = NSApplication.shared
-application.setActivationPolicy(.accessory)
-do {
-    let delegate = try Launcher(worker: worker, testMode: args == ["--launcher-test"] || ProcessInfo.processInfo.environment["CHATARCHIVE_LAUNCHER_TEST"] == "1")
-    application.delegate = delegate
-    withExtendedLifetime(delegate) { application.run() }
-} catch {
-    fputs("Unable to create launcher session: \(error)\n", stderr)
-    exit(1)
+@main
+struct DesktopApplication {
+    @MainActor
+    static func main() {
+        let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        let worker = executable.deletingLastPathComponent().appendingPathComponent("ChatArchiveToolBackend")
+        let args = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
+        if args.first == "--wechat-admin" { authorizeWeChat(Array(args.dropFirst())) }
+        if !args.isEmpty && args != ["--launcher-test"] {
+            // CLI checks/helpers keep their exit status and PID; never start the AppKit shell.
+            let values = ([worker.path] + args).map { strdup($0) } + [nil]
+            values.withUnsafeBufferPointer { buffer in _ = execv(worker.path, buffer.baseAddress!) }
+            perror("ChatArchiveToolBackend"); exit(1)
+        }
+        let application = NSApplication.shared
+        let testMode = args == ["--launcher-test"] || ProcessInfo.processInfo.environment["CHATARCHIVE_LAUNCHER_TEST"] == "1"
+        application.setActivationPolicy(testMode ? .accessory : .regular)
+        do {
+            let delegate = try Launcher(worker: worker, testMode: testMode)
+            application.delegate = delegate
+            withExtendedLifetime(delegate) { application.run() }
+        } catch {
+            fputs("Unable to create launcher session: \(error)\n", stderr)
+            exit(1)
+        }
+    }
 }

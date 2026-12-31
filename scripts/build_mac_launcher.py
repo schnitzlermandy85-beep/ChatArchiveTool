@@ -19,6 +19,7 @@ def build(app):
     subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-O',
                     '-module-cache-path', str(work / 'module-cache'),
                     '-target', platform.machine() + '-apple-macosx12.0',
-                    str(ROOT / 'native/mac_launcher.swift'), '-framework', 'AppKit',
+                    str(ROOT / 'native/mac_launcher.swift'), str(ROOT / 'native/mac_window.swift'),
+                    '-framework', 'AppKit', '-framework', 'WebKit',
                     '-o', str(executable)], check=True)
     subprocess.run(['codesign', '--force', '--sign', '-', str(executable)], check=True)

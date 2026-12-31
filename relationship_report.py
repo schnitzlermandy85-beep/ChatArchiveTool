@@ -11,14 +11,15 @@ import json
 import math
 from pathlib import Path
 from typing import Any
-from psychology_frameworks import get_framework_profile
-from psychology_references import get_references
+from report_figures import circadian_chart, sentiment_chart
+from report_monthly import monthly_figure
+from report_public import public_report
 
 
 RELATIONSHIP_LABELS = {
     "friend": "朋友", "family": "亲人", "partner": "恋人", "best_friend": "闺蜜 / 亲密朋友"
 }
-COLORS = ["#333333", "#737373", "#a3a3a3", "#c6c6c6", "#575757", "#8a8a8a", "#dedede"]
+COLORS = ["#315878", "#318985", "#e99c61", "#786699", "#b76172", "#7da4bd", "#87949c"]
 TYPE_LABELS = {"text": "文字", "audio": "语音", "image": "图片", "video": "视频", "sticker": "表情", "file": "文件", "other": "其他"}
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 
@@ -87,7 +88,10 @@ def _bar_chart(values: Any, labels: list[str], title: str) -> str:
     if not any(counts):
         return _empty_chart("没有可用于此图的有效时间记录。")
     width, height, left, right, top, bottom = 420, 230, 40, 410, 24, 184
-    maximum = max(counts)
+    # Round up to a multiple of four so each tick denotes a distinct integer,
+    # even when the busiest hour contains only one or two messages.
+    maximum = 4 * math.ceil(max(counts) / 4)
+    left = max(left, 12 + 8 * len(str(maximum)))
     step = (right - left) / len(labels)
     parts = [_svg_open(width, height, title)]
     for i in range(5):
@@ -96,10 +100,13 @@ def _bar_chart(values: Any, labels: list[str], title: str) -> str:
     for index, (label, count) in enumerate(zip(labels, counts)):
         x = left + index * step + step * .18
         h = count / maximum * (bottom - top)
-        parts.append(f'<rect x="{x:.1f}" y="{bottom-h:.1f}" width="{step*.64:.1f}" height="{h:.1f}" fill="#666666" tabindex="0" aria-label="{_e(label)}：{count} 条消息"><title>{_e(label)}：{count} 条消息</title></rect>')
+        parts.append(f'<rect x="{x:.1f}" y="{bottom-h:.1f}" width="{step*.64:.1f}" height="{h:.1f}" fill="#346789" tabindex="0" aria-label="{_e(label)}：{count} 条消息"><title>{_e(label)}：{count} 条消息</title></rect>')
         if len(labels) <= 8 or index % 3 == 0:
             parts.append(f'<text class="axis-label" x="{left+(index+.5)*step:.1f}" y="{bottom+24}" text-anchor="middle">{_e(label)}</text>')
     parts.append(f'<text class="axis-label" x="{left}" y="12">消息条数</text><text class="axis-label" x="{right}" y="226" text-anchor="end">小时（UTC+08:00）</text></svg>')
+    parts.append('<details class="no-print"><summary>逐小时条数</summary><ul class="hour-values">')
+    parts.extend(f'<li>{_e(label)} 时　{_number(count)} 条</li>' for label, count in zip(labels, counts))
+    parts.append('</ul></details>')
     return "".join(parts)
 
 
@@ -150,7 +157,7 @@ def _year_calendar(year: int, daily: dict, start: dt.date, end: dt.date, maximum
     total_weeks = ((last - aligned).days // 7) + 1
     step = 13
     width = 62 + total_weeks * step + (45 if three_d else 0)
-    height = 150 if three_d else 135
+    height = 132 if three_d else 125
     parts = [_svg_open(width, height, f"{year} 年{'立体' if three_d else '日历'}消息热力图；无记录不代表没有联系", 'class="calendar-svg"')]
     for month in range(1, 13):
         date = dt.date(year, month, 1)
@@ -162,7 +169,10 @@ def _year_calendar(year: int, daily: dict, start: dt.date, end: dt.date, maximum
         parts.append(f'<text class="axis-label" x="4" y="{y}">{WEEKDAYS[weekday]}</text>')
     for week in range(total_weeks):
         for weekday in range(7):
-            date = aligned + dt.timedelta(days=week * 7 + weekday)
+            offset = week * 7 + weekday
+            if offset > (last - aligned).days:
+                break
+            date = aligned + dt.timedelta(days=offset)
             if date.year != year:
                 continue
             valid = start <= date <= end
@@ -171,7 +181,10 @@ def _year_calendar(year: int, daily: dict, start: dt.date, end: dt.date, maximum
             label = f"{date.isoformat()}：{count} 条消息" if count else f"{date.isoformat()}：无记录（不代表没有联系）"
             if not valid:
                 label = f"{date.isoformat()}：不在本次记录日期范围内"
-            attributes = f'tabindex="0" aria-label="{_e(label)}"' if valid else f'aria-label="{_e(label)}"'
+            attributes = f'aria-label="{_e(label)}"'
+            if valid and three_d:
+                tab_index = 0 if date == max(first, start) else -1
+                attributes += f' tabindex="{tab_index}" data-day=""'
             css = f"heat-{level}" if valid else "heat-outside"
             if not three_d:
                 x, y = 49 + week * step, 28 + weekday * step
@@ -188,46 +201,22 @@ def _heatmaps(stats: dict) -> str:
     daily, start, end = _calendar_data(stats)
     if not start or not end:
         return _empty_chart("消息缺少有效日期，无法绘制日历热力图。")
-    maximum = max(max(daily.values(), default=0), 1)
+    maximum = max((count for day, count in daily.items() if start <= day <= end), default=0)
     chunks = []
-    for year in range(start.year, end.year + 1):
+    # A corrupt timestamp can otherwise allocate thousands of complete SVGs.
+    years = range(start.year, end.year + 1)
+    if len(years) > 20:
+        populated = sorted({day.year for day in daily if start <= day <= end})
+        if not populated or len(populated) > 20:
+            return _empty_chart("日期跨度过大，请先检查时间或缩小日期范围。")
+        years = populated
+        chunks.append('<p class="table-note">记录跨度超过 20 年，仅绘出有记录的年份。</p>')
+    for year in years:
         year_start, year_end = max(start, dt.date(year, 1, 1)), min(end, dt.date(year, 12, 31))
         year_count = sum(n for day, n in daily.items() if year_start <= day <= year_end)
-        chunks.append(f'<div class="calendar-year"><div class="calendar-heading"><strong>{year}</strong><span>{_number(year_count)} 条消息</span></div><div class="calendar-scroll calendar-3d">{_year_calendar(year,daily,start,end,maximum,True)}</div><div class="calendar-scroll calendar-2d print-only" aria-hidden="true">{_year_calendar(year,daily,start,end,maximum)}</div></div>')
+        chunks.append(f'<div class="calendar-year"><div class="calendar-heading"><strong>{year}</strong><span>{_number(year_count)} 条消息</span></div><div class="calendar-scroll calendar-3d" role="group" aria-label="{year} 年每日条数，方向键选择日期">{_year_calendar(year,daily,start,end,maximum,True)}</div><output class="calendar-readout no-print" aria-live="polite">选择日期可查看当天的条数</output><div class="calendar-scroll calendar-2d print-only" aria-hidden="true">{_year_calendar(year,daily,start,end,maximum)}</div></div>')
     chunks.append('<div class="heat-legend"><span>无记录</span>' + "".join(f'<i class="heat-{level}"></i>' for level in range(5)) + f'<span>较多 · 本次最高 {_number(maximum)} 条 / 日</span></div>')
     return "".join(chunks)
-
-
-STYLE = r"""
-:root{--ink:#171717;--serif:"Songti SC","Noto Serif CJK SC","SimSun","STSong",serif;--sans:"Noto Sans CJK SC","Microsoft YaHei","SimHei",sans-serif}
-*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#eee;font:15px/1.75 var(--serif)}button{font:12px var(--sans);color:#222;background:#fff;border:1px solid #888;padding:7px 13px;cursor:pointer}button:hover{background:#f4f4f4}button:focus-visible,[tabindex]:focus-visible{outline:2px solid #333;outline-offset:2px}svg [tabindex]:focus{stroke:#000;stroke-width:1.5}.toolbar{max-width:1080px;margin:20px auto 12px;padding:0 44px;display:flex;align-items:center;justify-content:space-between;font:11px var(--sans);color:#666}.paper{max-width:1080px;margin:0 auto 44px;background:#fff;padding:43px 58px 30px;box-shadow:0 2px 12px #00000009}.paper-header{text-align:center;padding:3px 0 20px;border-bottom:1px solid #333}.kicker{font:12px var(--sans);letter-spacing:3px;margin:0 0 12px;color:#555}.paper-header h1{font:700 30px/1.35 var(--sans);letter-spacing:1px;margin:0}.paper-subtitle{font:18px/1.5 var(--serif);margin:10px 0 0}.metadata{font:12px/1.7 var(--serif);margin:14px 0 0;color:#555}.abstract{padding:19px 32px 20px;border-bottom:1px solid #ccc;margin-bottom:24px;font-size:13px;line-height:1.75}.abstract h2{font:700 16px var(--sans);text-align:center;margin:0 0 8px}.abstract p{margin:5px 0;text-align:justify}.keywords{margin-top:11px!important}.keywords strong{font-family:var(--sans)}.analysis-state{font-size:12px;color:#555}.analysis-state.failed{border-left:2px solid #444;padding-left:10px;color:#222}.paper-body{column-count:2;column-gap:32px;text-align:justify}.section{margin:0 0 19px}.section h2{font:700 18px/1.5 var(--sans);margin:0 0 10px;break-after:avoid}.section h3{font:700 14px/1.5 var(--sans);margin:14px 0 7px;break-after:avoid}.section p{margin:5px 0 10px;overflow-wrap:anywhere}.section ul,.section ol{padding-left:21px;margin:7px 0 12px}.section li{margin:5px 0}.method-detail{font-size:13px}.wide{column-span:all}.figure{margin:17px 0 22px;break-inside:avoid;text-align:left}.figure svg{display:block;width:100%;height:auto}.figcaption{font:12px/1.7 var(--serif);margin-top:9px;text-align:justify}.figcaption strong{font-family:var(--sans)}.figure-row{display:grid;grid-template-columns:1fr 1fr;column-gap:30px;align-items:start}.figure-row .figure{margin-top:8px}.grid-line{stroke:#dedede;stroke-width:.7}.axis-label{fill:#555;font:12px var(--sans)}.calendar-year{margin:0 0 14px;break-inside:avoid}.calendar-heading{font:12px/1.5 var(--serif);display:flex;justify-content:space-between;padding:0 3px}.calendar-heading strong{font-family:var(--sans);font-weight:500}.calendar-scroll{overflow-x:auto;overflow-y:hidden}.calendar-svg{min-width:650px}.heat-0{fill:#eaeaea;background:#eaeaea}.heat-1{fill:#ccc;background:#ccc}.heat-2{fill:#a3a3a3;background:#a3a3a3}.heat-3{fill:#707070;background:#707070}.heat-4{fill:#303030;background:#303030}.heat-outside{fill:#fafafa}.face-left{filter:brightness(.86)}.face-right{filter:brightness(.70)}.heat-legend{display:flex;align-items:center;gap:4px;font:10px/1.5 var(--sans);color:#666;justify-content:flex-end;flex-wrap:wrap;margin:3px 0 7px}.heat-legend span{margin:0 4px}.heat-legend i{width:10px;height:10px;display:block}.media-chart{display:grid;grid-template-columns:1.5fr 1fr;align-items:center;min-height:230px}.chart-legend{list-style:none;padding:0;margin:0;font:11px/1.7 var(--sans)}.chart-legend li{display:flex;align-items:center;gap:6px;margin:4px 0}.chart-legend strong{margin-left:auto;font-weight:500}.chart-legend i{width:10px;height:10px;flex-shrink:0;border:1px solid #888}.donut-number{fill:#222;font:600 22px var(--serif)}.empty-chart{padding:35px 15px;text-align:center;color:#666;font-size:12px;border:1px solid #ddd;min-height:170px}.table-block{margin:2px 0 24px}.table-block figcaption{margin:0 0 7px;text-align:center}.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font:12px/1.65 var(--serif);border-top:1.5px solid #333;border-bottom:1.5px solid #333}th{border-bottom:1px solid #777;font-weight:500;font-family:var(--sans)}th,td{padding:7px 8px;text-align:center}th:first-child,td:first-child{text-align:left}.table-note{font:11px/1.65 var(--serif);margin:7px 0 0;color:#555}.finding{break-inside:avoid}.finding p{font-size:14px}.alternative{font-size:12px!important;color:#555}.portrait{break-inside:avoid;margin-bottom:16px}.portrait .descriptor-label{font:11px/1.6 var(--sans);color:#666;margin:2px 0 7px}.portrait .sub-label{font-family:var(--sans);font-size:12px;font-weight:600;margin-top:8px}.portrait ul{font-size:13px;margin-top:3px}.footer{border-top:1px solid #ccc;margin-top:20px;padding-top:10px;display:flex;justify-content:space-between;gap:15px;font:10px/1.6 var(--sans);color:#666}.print-only{display:none}
-@media(max-width:760px){body{background:#fff}.toolbar{margin:12px 0;padding:0 20px}.toolbar span{font-size:10px}.paper{margin:0;padding:20px;box-shadow:none}.paper-header h1{font-size:25px}.paper-subtitle{font-size:16px}.abstract{padding:16px 0}.paper-body{column-count:1}.figure-row{grid-template-columns:1fr;gap:3px}.media-chart{min-height:180px}.calendar-svg{min-width:650px}.footer{flex-direction:column;gap:0}.figure{margin-top:15px}}
-@media print{@page{size:A4;margin:15mm 14mm}body{background:#fff;font-size:9.5pt;line-height:1.65}.no-print,.calendar-3d{display:none!important}.print-only{display:block!important}.paper{max-width:none;margin:0;padding:0;box-shadow:none}.paper-header{padding:0 0 5mm}.paper-header h1{font-size:20pt}.paper-subtitle{font-size:12pt}.metadata{font-size:8pt}.abstract{padding:4mm 8mm;margin-bottom:5mm;font-size:8.5pt}.paper-body{column-count:2;column-gap:6mm}.section{margin-bottom:4mm}.section h2{font-size:12pt}.section h3{font-size:10pt}.method-detail,.finding p{font-size:9pt}.figure-row{column-gap:6mm}.figure{margin:3mm 0 5mm}.figcaption{font-size:8pt}.calendar-svg{min-width:0}.calendar-scroll{overflow:visible}.calendar-year{margin-bottom:3mm}.calendar-heading{font-size:8pt}.media-chart{min-height:0}.chart-legend{font-size:7.5pt}.table-block{margin-bottom:5mm}table{font-size:8pt}th,td{padding:2mm 1.5mm}.table-note{font-size:7.5pt}.alternative,.portrait .sub-label{font-size:8pt!important}.portrait ul{font-size:8.5pt}.footer{font-size:7pt;margin-top:5mm}.figure,.calendar-year,.heat-legend{print-color-adjust:exact;-webkit-print-color-adjust:exact}p{orphans:3;widows:3}}
-"""
-
-
-def _safe_public_data(data: dict) -> dict:
-    """Share aggregate results, never raw message material or request bodies."""
-    allowed = {"schemaVersion", "relationship", "relationshipLabel", "mode", "generatedAt", "participants", "stats", "quality", "coverage", "summary", "findings", "portraits", "suggestions", "aiStatus", "analysisRequirements", "frameworkProfile"}
-    public = {key: value for key, value in data.items() if key in allowed}
-    if public.get("frameworkProfile"):
-        # Theory names and links come from our verified registry, not prose or
-        # metadata invented by an API provider or an archive.
-        try:
-            profile = get_framework_profile(public.get("relationship"))
-            theories = [profile["primaryTheory"], *profile["auxiliaryTheories"]]
-            profile["references"] = get_references(item["id"] for item in theories)
-            public["frameworkProfile"] = profile
-        except ValueError:
-            public.pop("frameworkProfile", None)
-    for field in ("findings", "portraits"):
-        if isinstance(public.get(field), list):
-            public[field] = [{key: value for key, value in item.items() if key not in ("evidenceIds", "evidence", "messages", "rawText")} for item in public[field] if isinstance(item, dict)]
-    if not public.get("coverage") and isinstance(data.get("preview"), dict):
-        coverage = data["preview"].get("coverage")
-        if isinstance(coverage, dict):
-            public["coverage"] = coverage
-    return public
 
 
 def _coverage_description(data: dict, stats: dict, ai_success: bool, failed: bool) -> str:
@@ -244,15 +233,79 @@ def _coverage_description(data: dict, stats: dict, ai_success: bool, failed: boo
             and analyzed == eligible and completed == batches)
     if ai_success:
         lead = f"全部 {_number(eligible)} 条有效文字由 {_number(batches)} 个批次分析" if full else f"本次选取 {_number(sent)} / {_number(eligible)} 条有效文字进行分析"
-        return lead + f"，已完成 {_number(completed)} 批，随后综合各批结果。" + (f"另有 {_number(omitted)} 条文字未参与 AI 分析。" if omitted else "")
+        return lead + f"，已完成 {_number(completed)} 批。" + (f"另有 {_number(omitted)} 条文字未参与 AI 分析。" if omitted else "")
     if failed:
-        return f"AI 分析未完成：计划覆盖 {_number(eligible)} 条有效文字、{_number(batches)} 个批次；已完成 {_number(completed)} 批、{_number(analyzed)} 条文字。本报告采用本地统计结果。"
-    return f"有效文字消息共 {_number(eligible)} 条；当前报告未调用 AI。本地行为统计覆盖所选日期范围的全部有效消息。"
+        return f"AI 分析未完成。本次计划覆盖 {_number(eligible)} 条有效文字、{_number(batches)} 个批次，已完成 {_number(completed)} 批、{_number(analyzed)} 条文字。本报告采用本地统计结果。"
+    return f"有效文字消息共 {_number(eligible)} 条。当前报告未调用 AI。本地行为统计覆盖所选日期范围的全部有效消息。"
+
+
+def _peak_description(stats: dict) -> str:
+    hours = stats.get("hourCounts") or []
+    if len(hours) != 24 or not any(hours):
+        return ""
+    maximum = max(_n(value) for value in hours)
+    indices = [hour for hour, value in enumerate(hours) if _n(value) == maximum]
+    if len(indices) > 3:
+        return f"有 {len(indices)} 个小时段并列最多，各有 {_number(maximum)} 条记录。"
+    times = "、".join(f"{index:02d} 时" for index in indices)
+    return f"按小时汇总，{times}的记录最多" + ("，各" if len(indices) > 1 else "，共") + f"有 {_number(maximum)} 条。"
+
+
+def _sentiment_description(sentiment: dict, stats: dict) -> str:
+    total = _n(sentiment.get("total"))
+    counts = sentiment.get("counts") or {}
+    labels = {"positive": "正向", "negative": "负向", "mixed": "混合", "unmarked": "未标记"}
+    if not total or total != _n(stats.get("textMessageCount")) or total != sum(_n(counts.get(k)) for k in labels):
+        return '<p class="method-detail">有效文字与情感分类汇总不完整，暂不解释情感分布。</p>'
+    rows = "、".join(f"{label} {_number(counts.get(k))} 条" for k, label in labels.items())
+    method = _e(sentiment.get("method") or "").rstrip("。")
+    return (f'<p>本地规则在 {_number(total)} 条有效文字中标出{rows}。'
+            '每条只归一类，未标记表示线索不足，不能据此判断情绪中性。</p>'
+            + (f'<p class="method-detail">{method}。</p>' if method else ""))
+
+
+def _figures(stats: dict, sentiment: dict, people: list) -> str:
+    """Legacy reports have three individual figures. New ones add paired panels."""
+    parts = [
+        '<figure class="figure wide calendars" id="figure-1">', _heatmaps(stats),
+        '<figcaption class="figcaption"><strong>图 1　每日消息量。</strong>一格代表一天，颜色越深表示条数越多。'
+        '屏幕柱高按平方根缩放，打印采用平面图。日期范围外留白。</figcaption></figure>',
+    ]
+    hours = _bar_chart(stats.get("hourCounts"), [f"{hour:02d}" for hour in range(24)], "各小时消息条数")
+    media = _donut(stats.get("typeCounts") or {}, TYPE_LABELS, "各主要媒介消息条数")
+    if not sentiment and not stats.get("weekdayHourCounts"):
+        parts.extend([
+            '<div class="figure-row wide"><figure class="figure" id="figure-2">', hours,
+            '<figcaption class="figcaption"><strong>图 2　日内时段分布。</strong>按 UTC+08:00 统计各小时消息量。</figcaption></figure>',
+            '<figure class="figure" id="figure-3">', media,
+            '<figcaption class="figcaption"><strong>图 3　消息媒介构成。</strong>每条消息计入一个主要媒介类别。</figcaption></figure></div>',
+        ])
+    else:
+        parts.extend([
+            '<figure class="figure wide" id="figure-2"><div class="figure-row">',
+            '<div><h3>A　日内时段分布</h3>', hours, '</div>',
+            '<div><h3>B　主要消息媒介</h3>', media, '</div></div>',
+            '<figcaption class="figcaption"><strong>图 2　消息时段与媒介构成。</strong>'
+            'A 按 UTC+08:00 统计各小时的消息条数。B 中每条消息只计入一个主要媒介类别。</figcaption></figure>',
+            '<figure class="figure wide" id="figure-3"><div class="figure-row">',
+            '<div><h3>A　星期与小时的交叉分布</h3>', circadian_chart(stats), '</div>',
+            '<div><h3>B　双方文字中的情感线索</h3>',
+            (sentiment_chart(sentiment, people)
+             if _n(sentiment.get("total")) == _n(stats.get("textMessageCount"))
+             else _empty_chart("情感汇总与有效文字数不符，无法绘制。")),
+            '</div></div><figcaption class="figcaption"><strong>图 3　互动节奏与情感线索。</strong>'
+            'A 统计所有有效消息，由内向外为周一至周日，外柱表示各小时总量。'
+            'B 只统计有效文字，内圈分发送者，外圈分规则类别。扇区弧长表示条数，不能推断真实感受。</figcaption></figure>',
+        ])
+    return "".join(parts)
 
 
 def render_report(data: dict) -> str:
     """Render verified aggregate results in a two-column Chinese paper layout."""
-    data = _safe_public_data(data)
+    return _render(public_report(data))
+
+
+def _render(data: dict) -> str:
     stats = data.get("stats") or {}
     people = [person for person in data.get("participants", []) if isinstance(person, dict)]
     aliases = {str(person.get("id")): str(person.get("name") or ("我" if person.get("isSelf") else "对方")) for person in people}
@@ -273,52 +326,89 @@ def render_report(data: dict) -> str:
     threshold = _n((stats.get("sessions") or {}).get("thresholdMinutes")) or 30
     sender_counts = stats.get("senderCounts") or {}
     sessions = stats.get("sessions") or {}
-    title = f"双人聊天记录的关系互动分析：{relation}视角"
-    parts = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>', _e(title), '</title><style>', STYLE, '</style></head><body>']
-    parts.append('<div class="toolbar no-print"><span>中文分析报告 · 离线阅读</span><button type="button" id="print-report">打印 / 保存 PDF</button></div><article class="paper">')
-    parts.append(f'<header class="paper-header"><p class="kicker">关系互动分析报告</p><h1>双人聊天记录的关系互动分析</h1><p class="paper-subtitle">——以{_e(relation)}关系为视角</p><p class="metadata">观察对象：{_e(names)}　｜　记录范围：{_e(range_label)}<br>生成时间：{_e(generated)}</p></header>')
-    parts.append('<section class="abstract" id="abstract"><h2>摘　要</h2>')
-    parts.append(_paragraphs(data.get("summary") or "本文以已导出的双人聊天记录为分析对象，统计互动的时间分布、消息媒介构成及发起与回应行为，并依据所选关系视角组织关系观察与双方交流形象。"))
+    sentiment = data.get("sentiment") or {}
+    references = framework.get("references", [])
+    style = (Path(__file__).parent / "web" / "report.css").read_text(encoding="utf-8")
+    parts = [
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width,initial-scale=1">',
+        '<meta name="referrer" content="no-referrer">',
+        f'<title>双人聊天记录的关系互动分析 · {_e(relation)}视角</title>',
+        '<style>', style, '</style></head><body>',
+        '<nav class="toolbar no-print" aria-label="报告导航"><a href="#paper">离线报告</a>',
+        '<div class="chapters"><a href="#methods">方法</a><a href="#behavior">统计图表</a>',
+        '<a href="#findings">互动模式</a><a href="#portraits">双方表达</a>',
+        '<a href="#suggestions">沟通建议</a></div>',
+        '<button type="button" id="print-report">打印 / 保存 PDF</button></nav>',
+        '<article class="paper" id="paper">',
+        '<header class="paper-header">',
+        f'<p class="kicker"><span>双人会话研究　/　{_e(relation)}视角</span><span>{_e(range_label)}</span></p>',
+        '<h1>双人聊天记录的关系互动分析</h1>',
+        f'<p class="metadata">观察对象　{_e(names)}<span>生成于 {_e(generated)}</span></p>',
+        '</header>',
+        '<section class="abstract" id="abstract"><h2>摘　要</h2>',
+        _paragraphs(data.get("summary") or "本文根据双人聊天记录，统计消息的时间分布、媒介构成和双方发起与回应的情况。"),
+    ]
     if failed:
-        parts.append('<p class="analysis-state failed"><strong>AI 分析未完成。</strong> 以下关系观察与交流形象采用本地描述性统计，未展示未完成的 AI 综合结论。</p>')
-    elif not ai_success:
-        parts.append('<p class="analysis-state">分析方式：本地统计。当前报告未调用 AI，人物描述依据可观察的文字行为。</p>')
-    else:
+        parts.append('<p class="analysis-state failed"><strong>AI 分析未完成。</strong>下文仅呈现本地统计与规则观察。</p>')
+    elif ai_success:
         model = f"（{_e(status.get('model'))}）" if status.get("model") else ""
-        parts.append(f'<p class="analysis-state">分析方式：本地行为统计与 AI 文本分析{model}。实际文字覆盖与批次完成情况见第 1 节。</p>')
-    parts.append(f'<p class="keywords"><strong>关键词：</strong>{_e(relation)}；聊天互动；时间分布；交流形象</p></section><div class="paper-body">')
-    parts.append('<section class="section" id="methods"><h2>1　数据与分析方法</h2>')
-    parts.append(f'<p>本次分析对象为{_e(names)}的双人聊天档案，关系类型由用户选定为{_e(relation)}。观察区间为{_e(range_label)}，包含 {_number(stats.get("messageCount"))} 条有效消息、{_number(stats.get("activeDays"))} 个有记录的日期。双方身份采用所选别名。</p>')
-    parts.append(f'<p class="method-detail">消息数量、时间分布和媒介构成由本地程序计算。时间统一为 UTC+08:00；相邻消息间隔超过 {threshold} 分钟划为新会话。回复间隔统计同一会话内相邻发送者切换，使用中位数与第 90 百分位数描述。</p>')
-    parts.append(f'<p class="method-detail">{_e(coverage_description)}媒体正文不参与文本分析；已有语音转写作为文字处理。关系观察分别呈现记录中的行为与文本解释，人物形象依据交流内容组织。</p>')
+        parts.append(f'<p class="analysis-state">本地统计与 AI 文本分析{model}。消息来源已校验，解释仍需结合语境核实。</p>')
+    else:
+        parts.append('<p class="analysis-state">本地分析依据档案中可观察的文字和互动行为。</p>')
+    keywords = "、文字情感线索" if sentiment else ""
+    parts.append(f'<p class="keywords"><strong>关键词：</strong>{_e(relation)}、聊天互动、时间分布{keywords}、交流形象</p></section>')
+    parts.append('<div class="paper-body"><section class="section" id="methods"><h2>1　数据与分析方法</h2>')
+    parts.append(f'<p>以{_e(relation)}为观察视角，共纳入 {_number(stats.get("messageCount"))} 条有效消息，'
+                 f'分布在 {_number(stats.get("activeDays"))} 天。双方以别名表示。时间统一为 UTC+08:00，'
+                 f'相邻消息间隔超过 {threshold} 分钟时划分新会话。</p>')
+    parts.append(f'<p>{_e(coverage_description)}已有语音转写按文字处理，附件内容不参与分析。</p>')
     if framework:
         auxiliary = "、".join(item["name"] for item in framework["auxiliaryTheories"])
         priorities = "、".join(dimension_names[key] for key in framework["priorityDimensions"][:4])
         applied = "AI 文本解释以" if ai_success else "配置的 AI 观察框架以"
-        parts.append('<p class="method-detail"><strong>心理学观察框架：</strong>' + _e(applied + framework["primaryTheory"]["name"] + "为主，辅以" + auxiliary + "。重点观察" + priorities + "。理论用于组织具体互动的解释，不作心理量表评分或依恋类型判断。") + '</p>')
-        references = framework.get("references", [])
+        basis = _e(applied + framework["primaryTheory"]["name"] + "为主，辅以" + auxiliary)
         if references:
-            links = [f'<a href="{_e(item["url"])}" target="_blank" rel="noopener noreferrer">{_e(item["title"])}</a>' for item in references]
-            parts.append('<p class="method-detail">框架参考：' + '；'.join(links) + '。</p>')
+            basis += f'<sup><a href="#references">[1–{len(references)}]</a></sup>'
+        parts.append(f'<p>{basis}，关注{_e(priorities)}。理论用于组织观察，不作心理诊断或关系评分。</p>')
     excluded = []
-    for field, label in [("systemMessages", "系统消息"), ("invalidTimes", "无效时间消息"), ("rangeExcluded", "日期范围外消息")]:
+    for field, label in [("systemMessages", "系统消息"), ("invalidTimes", "时间无效的消息"),
+                         ("unresolvedSenders", "身份不明的消息"), ("rangeExcluded", "范围外的消息")]:
         if _n(quality.get(field)):
             excluded.append(f"{_number(quality[field])} 条{label}")
     if excluded:
-        parts.append('<p class="method-detail">数据检查中排除' + _e("、".join(excluded)) + '。</p>')
+        parts.append('<p class="method-detail">已排除' + _e("、".join(excluded)) + '。</p>')
+    if quality.get("historyCompleteness") == "screenshots_only":
+        parts.append('<p class="method-detail">仅包含所选截图。文字识别、时间和发送者标记可能有误，截图之间可能漏记或重复。</p>')
+    elif quality.get("historyCompleteness") == "selected_messages_only":
+        parts.append('<p class="method-detail">档案仅包含选中的消息，未覆盖完整历史。</p>')
+    if quality.get("identityFromNames"):
+        parts.append('<p class="method-detail">部分身份依据显示名识别，改名或重名可能影响归属。</p>')
     if data.get("analysisRequirements"):
-        parts.append('<p class="method-detail"><strong>本次补充分析要求：</strong>' + _e(data.get("analysisRequirements")) + '</p>')
+        parts.append('<p class="method-detail"><strong>本次补充分析要求</strong>　' + _e(data["analysisRequirements"]) + '</p>')
     parts.append('</section><section class="section" id="behavior"><h2>2　互动行为统计</h2>')
-    parts.append(f'<p>记录共划分为 {_number(sessions.get("count"))} 个会话段。图 1 描述互动在日期上的持续性，图 2 描述一天内的时段选择，图 3 描述交流使用的消息媒介。表 1 汇总双方的会话开启与回应行为。</p><p class="method-detail">各图采用日期、小时与媒介类型三个统计维度。无记录不代表无联系，消息数量与回应时间均按档案中的实际消息计算。</p></section>')
-    parts.append('<figure class="figure wide" id="figure-1">' + _heatmaps(stats) + '<figcaption class="figcaption"><strong>图 1　日期层面的互动分布。</strong>每个单元代表一天；灰度与立体柱高表示消息量，柱高采用平方根缩放。悬停或键盘聚焦显示准确条数。打印版使用同一数据的平面投影，日期范围外单元不参与分析。</figcaption></figure>')
-    parts.append('<div class="figure-row wide"><figure class="figure" id="figure-2">' + _bar_chart(stats.get("hourCounts"), [f"{hour:02d}" for hour in range(24)], "日内时段分布：各小时消息条数") + '<figcaption class="figcaption"><strong>图 2　日内时段分布。</strong>横轴为本地小时，纵轴为消息条数，用于观察聊天发生的作息时段。</figcaption></figure><figure class="figure" id="figure-3">' + _donut(stats.get("typeCounts") or {}, TYPE_LABELS, "消息媒介构成：各媒介消息条数") + '<figcaption class="figcaption"><strong>图 3　消息媒介构成。</strong>每条消息按一个主要媒介类别计数，用于描述文字、语音及其他媒介的使用结构。</figcaption></figure></div>')
-    parts.append('<figure class="table-block wide" id="table-1"><figcaption class="figcaption"><strong>表 1　双方发起与回应行为统计。</strong></figcaption><div class="table-scroll"><table><thead><tr><th>人物</th><th>消息条数</th><th>会话开启数</th><th>回复样本数</th><th>间隔中位数</th><th>第 90 百分位</th></tr></thead><tbody>')
+    parts.append(f'<p>档案共划分为 {_number(sessions.get("count"))} 个会话段。{_peak_description(stats)}'
+                 '消息时间分布只反映所选记录，无记录不代表无联系。</p>')
+    if sentiment:
+        parts.append(_sentiment_description(sentiment, stats))
+    parts.append('</section></div>')
+    parts.append(_figures(stats, sentiment, people))
+    parts.append('<figure class="table-block wide" id="table-1">'
+                 '<figcaption class="figcaption" id="table-title"><strong>表 1　双方发起与回应行为统计</strong></figcaption>'
+                 '<div class="table-scroll" role="region" tabindex="0" aria-labelledby="table-title">'
+                 '<table><thead><tr><th scope="col">人物</th><th scope="col">消息条数</th>'
+                 '<th scope="col">会话开启数</th><th scope="col">回复样本数</th>'
+                 '<th scope="col">间隔中位数</th><th scope="col">第 90 百分位</th></tr></thead><tbody>')
     for participant_id, name in aliases.items():
         response = (stats.get("responseDelays") or {}).get(participant_id) or {}
         initiated = (sessions.get("initiations") or {}).get(participant_id)
-        parts.append(f'<tr><td>{_e(name)}</td><td>{_number(sender_counts.get(participant_id))}</td><td>{_number(initiated)}</td><td>{_number(response.get("count"))}</td><td>{_e(_duration(response.get("medianSeconds")))}</td><td>{_e(_duration(response.get("p90Seconds")))}</td></tr>')
-    parts.append('</tbody></table></div><p class="table-note">会话开启指每段记录中的第一条消息；回复样本指同一会话内的发送者切换。“—”表示没有可计算样本。该表描述行为分布，不将消息量转换为关系评分。</p></figure>')
-    parts.append('<section class="section" id="findings"><h2>3　关系互动模式</h2>')
+        parts.append(f'<tr><th scope="row">{_e(name)}</th><td>{_number(sender_counts.get(participant_id))}</td>'
+                     f'<td>{_number(initiated)}</td><td>{_number(response.get("count"))}</td>'
+                     f'<td>{_e(_duration(response.get("medianSeconds")))}</td>'
+                     f'<td>{_e(_duration(response.get("p90Seconds")))}</td></tr>')
+    parts.append('</tbody></table></div><p class="table-note">注　会话开启者为该段首条消息的发送者。'
+                 '回复间隔取同一段内发送者切换时的相邻消息时间差，按回复方归类。“—”表示无样本。</p></figure>')
+    parts.append('<div class="paper-body"><section class="section" id="findings"><h2>3　关系互动模式</h2>')
     findings = [item for item in data.get("findings", []) if isinstance(item, dict)]
     if not findings:
         parts.append('<p>当前未生成关系互动解释，可依据第 2 节的行为统计进行回顾。</p>')
@@ -329,14 +419,18 @@ def render_report(data: dict) -> str:
             support = "暂时解释" if finding.get("supportLevel") == "tentative" else "多片段支持的解释"
             parts.append('<p class="method-detail">' + _e(dimension_names[finding["dimensionId"]] + " · " + theory_names[finding["theoryId"]] + " · " + support) + '</p>')
         if finding.get("observation"):
-            parts.append('<p><strong>观察：</strong>' + _e(finding.get("observation")) + '</p>')
+            parts.append('<p><strong>观察</strong>　' + _e(finding.get("observation")) + '</p>')
         if finding.get("interpretation"):
-            parts.append('<p><strong>' + ('文本解释：' if ai_success else '回顾提示：') + '</strong>' + _e(finding.get("interpretation")) + '</p>')
+            parts.append('<p><strong>' + ('文本解释' if ai_success else '回顾提示') + '</strong>　' + _e(finding.get("interpretation")) + '</p>')
         alternatives = finding.get("alternatives")
         if isinstance(alternatives, list) and alternatives:
-            parts.append('<p class="alternative"><strong>其他解释：</strong>' + _e("；".join(str(item) for item in alternatives)) + '</p>')
+            parts.append('<p class="alternative"><strong>其他解释</strong>　' + _e(" ".join(str(item) for item in alternatives)) + '</p>')
         parts.append('</article>')
-    parts.append('</section><section class="section" id="portraits"><h2>4　双方交流形象</h2>')
+    parts.append('</section></div>')
+    # Keep the two short local profiles side by side. Model responses may be
+    # several paragraphs long, so allow them to flow across columns and pages.
+    layout = "paper-body" if ai_success else "portrait-pair"
+    parts.append(f'<section class="section" id="portraits"><h2>4　双方交流形象</h2><div class="{layout}">')
     portraits = {str(item.get("participantId")): item for item in data.get("portraits", []) if isinstance(item, dict)}
     for index, (participant_id, name) in enumerate(aliases.items(), 1):
         portrait = portraits.get(participant_id)
@@ -351,9 +445,30 @@ def render_report(data: dict) -> str:
             parts.append('<p class="descriptor-label">可观察的表达习惯 · 本地统计</p>')
             parts.append(_paragraphs(portrait.get("description")) if portrait and portrait.get("description") else f'<p>本次记录中发送了 {_number(sender_counts.get(participant_id))} 条消息。</p>')
         parts.append('</article>')
-    parts.append('</section><section class="section" id="suggestions"><h2>5　沟通建议</h2>')
+    parts.append('</div></section>')
+    if sentiment and _n(sentiment.get("total")) == _n(stats.get("textMessageCount")):
+        parts.append(monthly_figure(sentiment))
+        rules = sentiment.get("ruleCounts") or {}
+        if rules:
+            examples = [("negation", "否定"), ("contrast", "转折"), ("intensified", "程度加强"),
+                        ("softened", "语气缓和"), ("emoji", "表情"), ("uncertain", "语境存疑")]
+            signals = "、".join(f'{label} {_number(rules[key])} 条' for key, label in examples if _n(rules.get(key)))
+            if signals:
+                parts.append('<section class="section wide rule-note"><h2>判读说明</h2>'
+                             f'<p>本地规则记录到{signals}。一条文字可能触发多项规则，以上条数不可相加。'
+                             '例如，“不太开心”含缓和与否定，“别难过”可能是在安慰他人。'
+                             '反讽、转述和语音转写误差都可能改变含义。</p></section>')
+    parts.append('<section class="section wide" id="suggestions"><h2>5　沟通建议</h2>')
     suggestions = data.get("suggestions") or ["选取双方愿意讨论的互动情境，询问对方当时的感受，再说明自己的理解。", "对互动解释出现分歧时，结合双方说明调整理解与后续沟通方式。"]
-    parts.append('<ol>' + ''.join(f'<li>{_e(item)}</li>' for item in suggestions) + '</ol></section></div><footer class="footer"><span>ChatArchiveTool · 自动生成的交流分析报告</span><span>可离线阅读与打印</span></footer></article>')
+    parts.append('<ol>' + ''.join(f'<li>{_e(item)}</li>' for item in suggestions) + '</ol></section>')
+    if references:
+        parts.append('<section class="references wide" id="references"><h2>框架参考文献</h2><ol>')
+        for index, item in enumerate(references, 1):
+            parts.append(f'<li><span>[{index}]</span> <a href="{_e(item["url"])}" target="_blank" '
+                         f'rel="noopener noreferrer">{_e(item["title"])}</a></li>')
+        parts.append('</ol></section>')
+    parts.append('<footer class="footer"><span>ChatArchiveTool　·　双人会话分析报告</span>'
+                 '<a class="no-print" href="#paper">返回页首 ↑</a></footer></article>')
     js_path = Path(__file__).parent / "web" / "report.js"
     script = js_path.read_text(encoding="utf-8") if js_path.exists() else "document.getElementById('print-report').addEventListener('click',function(){window.print();});"
     parts.append('<script>' + script.replace("</script", "<\\/script") + '</script></body></html>')
@@ -368,7 +483,7 @@ def write_report(data: dict, dest: str | Path) -> str:
     else:
         directory, report_path = target, target / "report.html"
     directory.mkdir(parents=True, exist_ok=True)
-    public = _safe_public_data(data)
-    report_path.write_text(render_report(public), encoding="utf-8")
+    public = public_report(data)
+    report_path.write_text(_render(public), encoding="utf-8")
     (directory / "report-data.json").write_text(json.dumps(public, ensure_ascii=False, indent=2), encoding="utf-8")
     return str(report_path)

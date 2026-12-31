@@ -12,6 +12,10 @@ import native_share
 import screenshot_import
 from platform_support import data_root,wechat_supported,require_wechat_support,open_folder,voice_available
 
+DEMO_SOURCE = ROOT / 'examples' / 'synthetic-chat' / 'messages.jsonl'
+WEB_ASSETS = ('style.css', 'app.js', 'analysis.js', 'screenshots.js', 'workspace.js')
+
+
 def model_path():
  for root in [ROOT/'models',ROOT.parent.parent/'work/voice-runtime/models']:
   for p in root.glob('models--Systran--faster-whisper-small/snapshots/*'):
@@ -44,6 +48,8 @@ class Controller:
    except Exception:pass
  def snapshot(self):
   with self.lock:
+   if self.analysis_preview is not None and time.monotonic()-self.analysis_preview['created']>900:
+    self.analysis_preview=None
    self.state.update(desktop_exporters.status(),**native_share.share_status())
    if sys.platform=='darwin':self.state['wechatReady']=desktop_exporters.status().get('wechatReady',False)
   with self.lock:return {**self.state,'logs':list(self.logs),'sessions':[{'index':i,'name':str(c.get('remark') or c.get('name') or c.get('peerName') or c['peerUid']),'kind':'群聊' if int(c['chatType'])==2 else '私聊'} for i,c in enumerate(self.sessions)]}
@@ -140,12 +146,21 @@ class Controller:
    if self.state['busy']:raise ValueError('当前任务正在运行，请等待完成后预览分析')
    source=str(p.get('archive') or self.state['analysisArchive'] or '').strip()
   if not source:raise ValueError('请选择聊天档案')
-  options={key:p[key] for key in ('selfId','begin','end','customPrompt','batchChars') if key in p}
+  options={key:p[key] for key in ('selfId','begin','end','customPrompt','batchChars','mode') if key in p}
+  if options.get('mode')=='local':options.pop('customPrompt',None)
+  destination=None
+  if options.get('mode')=='ai':
+   from relationship import api_destination
+   destination=api_destination(p.get('endpoint'),p.get('model'))
   prepared=prepare_analysis(source,p.get('relationship','friend'),options)
   preview_id=secrets.token_urlsafe(24)
   with self.lock:
    if self.state['busy']:raise ValueError('当前任务正在运行，请稍后重新预览')
-   self.analysis_preview={'id':preview_id,'created':time.monotonic(),'prepared':prepared}
+   self.analysis_preview={'id':preview_id,'created':time.monotonic(),'prepared':prepared,'destination':destination}
+  if prepared.get('_localOnly'):
+   # The local screen needs only a handle. Avoid returning chat text, prompts
+   # or a serialized copy of the archive to the renderer.
+   return {'previewId':preview_id,'preview':{'canUseAI':False,'coverage':prepared['preview']['coverage']}}
   return {'previewId':preview_id,'preview':prepared['preview']}
  def start_analysis(self,p):
   mode=p.get('mode','local')
@@ -161,13 +176,23 @@ class Controller:
    if not preview or not secrets.compare_digest(str(p.get('previewId','')),preview['id']):raise ValueError('请先预览本次分析内容')
    if time.monotonic()-preview['created']>900:raise ValueError('预览已过期，请重新生成预览')
    prepared=preview['prepared']
-   # Output is always rooted in the inspected archive, never a browser-supplied output path.
+   if mode=='ai' and prepared.get('_localOnly'):
+    raise ValueError('离线任务不可发送，请重新预览 AI 分析内容')
+   if mode=='ai' and preview.get('destination') and preview['destination']!=(config['endpoint'],config['model']):
+    raise ValueError('AI 服务地址或模型已改变，请重新预览并授权')
+   # The bundled demo is read-only. Keep its reports outside the signed app.
    source=pathlib.Path(prepared['_sourcePath'])
    parent=source.parent if source.is_file() else source
+   demo=source.resolve()==DEMO_SOURCE.resolve()
+   if demo:parent=data_root(ROOT)/'exports'/'synthetic-chat'
    target=parent/'relationship-reports'/(datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3))
    def job():
     self.log('开始关系分析：'+prepared['preview']['relationshipLabel'])
-    report=analyze_prepared(prepared,config,self.log,self.stop)
+    try:
+     report=analyze_prepared(prepared,config,self.log,self.stop)
+    finally:
+     if config is not None:config.clear()
+    if demo:report['summary']='本报告使用程序生成的示例对话，仅用于演示。'+report['summary']
     if self.stop.is_set():raise Cancelled('关系分析已停止，没有发布新报告')
     self.log('正在绘制图表与生成关系报告')
     path=pathlib.Path(write_report(report,target))
@@ -175,8 +200,9 @@ class Controller:
     with self.lock:
      self.analysis_last=path.parent
      failed_ai=report.get('aiStatus',{}).get('state')=='failed'
-     stage='AI 分析未完成，已生成本地统计报告。详情见报告与处理记录。' if failed_ai else '关系报告已生成。打开报告查看互动分析、双方形象与聊天证据。'
-     self.state.update(status='complete',stage=stage,progress=100,analysisResult=True,analysisReportUrl='/analysis/report.html',analysisSummary={'relationshipLabel':report['relationshipLabel'],'mode':'local_fallback' if failed_ai else report['mode'],'messageCount':report['stats'].get('messageCount',0),'coverage':report.get('coverage',{})})
+     stage='AI 分析未完成，已生成本地统计报告。详情见报告与处理记录。' if failed_ai else '关系报告已生成。可查看互动节奏、情感线索与沟通建议。'
+     self.state.update(status='complete',stage=stage,progress=100,analysisResult=True,analysisReportUrl='/analysis/report.html',analysisSummary={'relationshipLabel':report['relationshipLabel'],'mode':'local_fallback' if failed_ai else report['mode'],'messageCount':report['stats'].get('messageCount',0),'coverage':report.get('coverage',{}),
+                      'sentiment':report.get('sentiment',{}).get('counts',{}),'demo':demo})
     self.log('关系报告已保存：'+str(path))
    self.launch('analyze',job)
    self.analysis_preview=None
@@ -286,11 +312,11 @@ def make_server(controller=None,port=0):
    path=urllib.parse.urlsplit(self.path).path
    if path=='/':
     template=(ROOT/'web/index.html').read_text(encoding='utf-8').replace('__ARCHIVE_TOKEN__',auth);self.send(200,template.encode(),'text/html; charset=utf-8',cookie=True)
-   elif path in ('/style.css','/app.js','/screenshots.js'):
+   elif path[1:] in WEB_ASSETS and path.startswith('/'):
     f=ROOT/'web'/path[1:];self.send(200,f.read_bytes(),'text/css; charset=utf-8' if path.endswith('css') else 'text/javascript; charset=utf-8')
    elif path=='/api/state' and self.authenticated():self.send(200,controller.snapshot())
    elif path=='/api/diagnostics' and self.authenticated():self.send(200,desktop_exporters.diagnostics())
-   elif path=='/api/config' and self.authenticated():self.send(200,{'screenshotAvailable':screenshot_import.capability(),'output':str(data_root(ROOT)/'exports'),**desktop_exporters.status(),**native_share.share_status(),'wechatSupported':wechat_supported(),'voiceAvailable':voice_available(),'model':model_path(),'address':'http://127.0.0.1:40653','tokenDetected':bool(controller.token),'wechatReady':controller.state['wechatReady']})
+   elif path=='/api/config' and self.authenticated():self.send(200,{'demoArchive':str(DEMO_SOURCE) if DEMO_SOURCE.is_file() else '', 'screenshotAvailable':screenshot_import.capability(),'output':str(data_root(ROOT)/'exports'),**desktop_exporters.status(),**native_share.share_status(),'wechatSupported':wechat_supported(),'voiceAvailable':voice_available(),'model':model_path(),'address':'http://127.0.0.1:40653','tokenDetected':bool(controller.token),'wechatReady':controller.state['wechatReady']})
    elif path.startswith('/archive/') or path.startswith('/analysis/'):
     cookie=self.headers.get('Cookie','')
     analysis_route=path.startswith('/analysis/')
@@ -357,6 +383,9 @@ def make_server(controller=None,port=0):
      result=subprocess.run(child_command('filepicker',kind,category),capture_output=True,text=True,encoding='utf-8',env={**os.environ,'PYTHONIOENCODING':'utf-8'},creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),timeout=300)
      if result.returncode:raise ValueError('文件选择器未能打开，请在输入框中填写路径')
      self.send(200,{'path':json.loads(result.stdout)});return
+    elif path=='/api/analysis/open-folder':
+     if controller.analysis_last is None:raise ValueError('请先生成关系报告')
+     open_folder(controller.analysis_last)
     elif path=='/api/open-folder':
      if controller.last is None:raise ValueError('还没有完成的档案')
      open_folder(controller.last)

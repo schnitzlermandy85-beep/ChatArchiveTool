@@ -6,6 +6,7 @@ root = Path(SPECPATH)
 mac_binaries = [(str(root / 'build/screenshot-ocr/screenshot-ocr'), '.')] if sys.platform == 'darwin' else []
 datas = [(str(root / name), name) for name in ('web', 'vendor')]
 datas += [(str(root / name), '.') for name in ('viewer.html', 'THIRD_PARTY_NOTICES.md', 'VERSION')]
+datas += [(str(root / 'examples/synthetic-chat/messages.jsonl'), 'examples/synthetic-chat')]
 a = Analysis(
     ['app.py'],
     pathex=[str(root / 'vendor/wechat_export')],
@@ -18,11 +19,13 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='ChatArchiveTool',
-          debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
+          debug=False, bootloader_ignore_signals=False,
+          icon=str(root / 'assets/ChatArchiveTool.ico') if sys.platform == 'win32' else None, strip=False, upx=False,
           console=sys.platform != 'darwin', disable_windowed_traceback=False)
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='ChatArchiveTool')
 if sys.platform == 'darwin':
     app = BUNDLE(coll, name='ChatArchiveTool.app', bundle_identifier='com.chatarchivetool.desktop',
+                 icon=str(root / 'assets/ChatArchiveTool.icns'),
                  info_plist={'CFBundleDisplayName': 'ChatArchiveTool',
                              'NSHighResolutionCapable': True,
                              'LSUIElement': True,

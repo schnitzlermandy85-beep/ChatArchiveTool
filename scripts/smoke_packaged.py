@@ -57,6 +57,10 @@ def main():
                     return json.load(response)
 
             config = api('config')
+            assert Path(config['demoArchive']).is_file()
+            for script in ('app.js', 'workspace.js', 'analysis.js', 'screenshots.js', 'style.css'):
+                with urllib.request.urlopen(url + script, timeout=5) as response:
+                    assert response.status == 200 and len(response.read()) > 100
             assert config['output'] == str(root / 'data/exports')
             assert config['appVersion'] == (Path(__file__).resolve().parents[1] / 'VERSION').read_text().strip()
             if sys.platform == 'darwin':
@@ -109,6 +113,7 @@ def main():
             inspection = api('analysis/inspect', {'archive': str(source)})
             preview = api('analysis/prepare', {'archive': str(source),
                 'selfId': inspection['participants'][0]['id'], 'relationship': 'friend', 'mode': 'local'})
+            assert 'sample' not in preview['preview'] and not preview['preview']['canUseAI']
             api('analysis/start', {'previewId': preview['previewId'], 'mode': 'local'})
             deadline = time.monotonic() + 20
             while True:
@@ -121,7 +126,9 @@ def main():
             assert state['analysisResult'], state
             request = urllib.request.Request(url + 'analysis/report.html', headers={'Cookie': 'archive_session=' + token})
             with urllib.request.urlopen(request, timeout=5) as response:
-                assert 'html' in response.read().decode('utf-8').lower()
+                content = response.read().decode('utf-8')
+                assert 'figure-4' in content and '逐月情感表达' in content and '@page' in content
+                assert sum(state['analysisSummary']['sentiment'].values()) == 1724
             # Exercise native import inside the frozen executable, including dynamic imports.
             import zipfile
             native = root / '微信合成测试.zip'

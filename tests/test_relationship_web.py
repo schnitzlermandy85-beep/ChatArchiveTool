@@ -56,6 +56,19 @@ class RelationshipWebTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.start_analysis({'mode':'local','previewId':preview['previewId']})
 
+    def test_ai_consent_binds_the_preview_to_endpoint_and_model(self):
+        with test_directory() as root, patch('web_app.analyze_prepared') as send:
+            controller = Controller()
+            args = dict(mode='ai', endpoint='http://localhost:8900/v1', model='a')
+            preview = controller.prepare_analysis(dict(args, archive=str(fixture(root))))
+            for change in [dict(model='b'), dict(endpoint='http://localhost:8901/v1')]:
+                with self.assertRaisesRegex(ValueError, '重新预览'):
+                    controller.start_analysis({**args, **change, 'previewId': preview['previewId'], 'consent': True})
+            send.assert_not_called()
+            controller.analysis_preview['created'] -= 901
+            controller.snapshot()
+            self.assertIsNone(controller.analysis_preview)
+
     def test_all_relationships_generate_report_without_network(self):
         with test_directory() as root:
             archive = fixture(root)
