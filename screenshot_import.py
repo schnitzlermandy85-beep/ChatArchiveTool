@@ -44,6 +44,13 @@ class ScreenshotImport:
         self.temp = None
         self.images = {}
         self.generation = ''
+    def close(self):
+        with self.lock:
+            if self.temp:
+                self.temp.cleanup()
+            self.temp = None
+            self.images.clear()
+            self.generation = ''
     def reset(self):
         with self.lock:
             if self.temp: self.temp.cleanup()

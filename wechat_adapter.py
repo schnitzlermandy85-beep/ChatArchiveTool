@@ -2,7 +2,7 @@
 from __future__ import annotations
 import pathlib,json,subprocess,sys,os,queue,threading,hashlib,shutil,datetime
 from collections import Counter
-from analysis_input import IdentityCheck,chat_metadata,normalize_sender
+from analysis_input import IdentityCheck,chat_metadata,normalize_sender,reply_target
 from core import ROOT,Cancelled,Transcriber,write_json,safe_child,emojis,save_archive,child_command
 
 from platform_support import data_root,require_wechat_support
@@ -59,10 +59,50 @@ def _archive_sender(message,chat):
  if status and sender.get('resolutionStatus') in (None,'','resolved'):sender['resolutionStatus']=status
  return normalize_sender({**message,'sender':sender},chat)
 
-def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filters=None,*,confirmed_self=None):
+def _message_body(message,code):
+ # The parsed exporter appends a rendered quote to the reply. That preview
+ # may contain a display name and further quoted text, never a reliable ID.
+ content=message.get('content') or ''
+ target=reply_target(message)
+ if isinstance(content,dict):
+  content=content.get('title') or content.get('text') or ''
+ text=content if isinstance(content,str) else ''
+ if code==49 or target is not None:
+  for separator in ('\n    ↳ 引用 ','\n  ↪ 引用 '):
+   if separator in text:
+    text=text.partition(separator)[0].rstrip()
+    if target is None:target={}
+  if text=='[引用回复]':text=''
+ return text,target
+
+def _resolve_reply_ids(records):
+ # A WeChat server_id is not the deterministic archive ID. Resolve only
+ # explicitly referenced IDs, in either source order, across the chosen rows.
+ linked={m['replyToId']:None for m in records if 'replyToId' in m}
+ if not linked:return
+ for row in records:
+  original=row['original']
+  for value in (original.get('server_id'),original.get('id'),row['id']):
+   if not isinstance(value,(int,str)) or isinstance(value,bool):continue
+   key=str(value).strip()
+   if key not in linked:continue
+   if row['system'] or linked[key] not in (None,row['id']):linked[key]=False
+   else:linked[key]=row['id']
+ for row in records:
+  if 'replyToId' not in row:continue
+  target=linked[row['replyToId']]
+  if target and target!=row['id']:row['replyToId']=target
+  else:
+   # Keep the reply marker. Do not silently turn a broken or ambiguous
+   # reference into a different, sender-only link.
+   row.pop('replyToId')
+   row.pop('replyToUid',None)
+
+def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filters=None,*,confirmed_self=None,confirmed_group=None):
  stop=stop or threading.Event();filters=filters or {};source=pathlib.Path(source).resolve()
  from wechat_native import is_native,bundle_native
- if is_native(source):return bundle_native(source,dest,model,transcribe,log,stop,filters,confirmed_self=confirmed_self)
+ if is_native(source):return bundle_native(source,dest,model,transcribe,log,stop,filters,confirmed_self=confirmed_self,confirmed_group=confirmed_group)
+ if confirmed_group is not None:raise ValueError('仅微信原生 TXT、ZIP 或解压目录可手工确认群聊')
  if confirmed_self is not None:raise ValueError('仅微信原生 TXT、ZIP 或解压目录可手工确认双人昵称')
  if source.is_dir():
   source=source/'chat_full_parsed.json'
@@ -90,10 +130,11 @@ def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filte
   mid='wx-'+hashlib.sha256(json.dumps(identity,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:24]
   if mid in seen:raise ValueError('微信消息ID重复，请核对来源数据库与local_id')
   seen.add(mid)
-  media=m.get('media') or {};text=str(m.get('content') or '')
+  media=m.get('media') or {};text,target=_message_body(m,code)
   kind={3:'image',34:'audio',43:'video',62:'video',47:'sticker'}.get(code)
   if not kind and media:kind={'voice':'audio','emoji':'sticker'}.get(media.get('kind'),media.get('kind'))
   parts=[];voice='';item=None
+  if target is not None:parts.append({'type':'reply','text':'[引用回复]'})
   if text and text not in ('[图片]','[语音]','[视频]','[动画表情]'):parts.append({'type':'text','text':text})
   else:text=''
   if kind in ('image','audio','video','sticker','file'):
@@ -125,14 +166,17 @@ def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filte
      cache[key]=result;write_json(cache_file,cache)
     item['transcription']=result;voices[result['status']]+=1;voice=result['text']
    parts.append(item);attachments.append({'messageId':mid,**item})
-  if not parts:parts=[{'type':'text','text':text or str(m.get('content') or '[消息]')}]
+  if not parts:
+   label=m.get('content')
+   parts=[{'type':'text','text':label if isinstance(label,str) and label else '[消息]'}]
   emoji=emojis(text);stats['unicodeEmoji']+=len(emoji)
-  records.append({'id':mid,'timestamp':stamp,'time':datetime.datetime.fromtimestamp(stamp/1000,datetime.timezone.utc).isoformat(),'sender':sender,'system':code==10000,'text':text,'voiceText':voice,'analysisText':'\n'.join(t for t in [text,voice] if t),'emoji':emoji,'parts':parts,'original':m})
+  records.append({'id':mid,'timestamp':stamp,'time':datetime.datetime.fromtimestamp(stamp/1000,datetime.timezone.utc).isoformat(),'sender':sender,'system':code==10000,'text':text,'voiceText':voice,'analysisText':'\n'.join(t for t in [text,voice] if t),'emoji':emoji,'parts':parts,'original':m,**(target or {})})
   if i%100==0:log(f'整合微信消息 {i+1}/{len(original)}')
  if not records:raise ValueError('所选日期范围内没有微信消息')
+ _resolve_reply_ids(records)
  records.sort(key=lambda m:m['timestamp'])
  metadata={'chatInfo':{'name':meta.get('chat_name'),**chat}}
- result=save_archive(records,attachments,metadata,dest,dict(stats),dict(voices),platform='WeChat',exporter='wechat-chat-export',log=log)
+ result=save_archive(records,attachments,metadata,dest,dict(stats),dict(voices),platform='WeChat',exporter='wechat-chat-export',log=log,group_checked=True)
  result['historyCompleteness']=meta.get('historyCompleteness','source_defined')
  result['exporter']=meta.get('exporter_version') or result.get('exporter','wechat-chat-export')
  thumbs=sum(1 for a in attachments if a.get('quality')=='thumbnail')

@@ -269,6 +269,82 @@ def _string(value, label):
     return value
 
 
+_REPLY_IDS = ("replyToId", "replyToMessageId", "reply_to_id", "reply_to_message_id",
+              "replyMsgId", "referencedMessageId", "reply_to_server_id")
+_REPLY_UIDS = ("replyToUid", "reply_to_uid", "replySenderUid", "referencedSenderUid",
+               "reply_to_username")
+_REPLY_OBJECTS = ("reply", "replyTo", "reply_to", "quote", "refermsg")
+
+
+def reply_target(raw):
+    """Local linkage only. None = no reply, {} = reply without a unique target.
+
+    Look one level into an explicit reply, never into a quoted message's own
+    content, mentions, resource IDs, display names or the previous message.
+    """
+    if raw.get("replyUnresolved") is True:
+        return {}
+    ids, users = set(), set()
+    marked = False
+
+    def collect(source, fields, values):
+        nonlocal marked
+        for field in fields:
+            value = source.get(field)
+            if value is None or value == "":
+                continue
+            key = _account(value)
+            if key and len(key) <= 256 and not any(char.isspace() for char in key):
+                marked = True
+                values.add(key)
+
+    def target(obj, *, nested=False):
+        nonlocal marked
+        marked = True
+        if not isinstance(obj, dict):
+            return
+        collect(obj, _REPLY_IDS + ("messageId", "msgId", "targetMessageId", "sourceMsgId",
+                                  "replayMsgId", "server_id", "svrid"), ids)
+        # Only a nested message object has a message "id". Element IDs
+        # identify the part itself and must not be treated as message IDs.
+        if nested:
+            collect(obj, ("id",), ids)
+        collect(obj, _REPLY_UIDS + ("senderUid", "sender_uid", "targetUid",
+                                    "sender_username", "chatusr"), users)
+        if isinstance(obj.get("sender"), dict):
+            collect(obj["sender"], ("uid", "wxid"), users)
+        # In a WeChat group fromusr may be the room, chatusr is the member.
+        if not str(obj.get("fromusr", "")).lower().endswith("@chatroom"):
+            collect(obj, ("fromusr",), users)
+
+    content = raw.get("content")
+    for source in (raw, content) if isinstance(content, dict) else (raw,):
+        collect(source, _REPLY_IDS, ids)
+        collect(source, _REPLY_UIDS, users)
+        for key in _REPLY_OBJECTS:
+            if isinstance(source.get(key), dict):
+                target(source[key], nested=True)
+        for field in ("elements", "parts"):
+            elements = source.get(field)
+            if not isinstance(elements, list):
+                continue
+            for element in elements:
+                if isinstance(element, dict) and element.get("type") in ("reply", "quote"):
+                    target(element)
+                    if isinstance(element.get("data"), dict):
+                        target(element["data"])
+    if not marked:
+        return None
+    if len(ids) > 1 or len(users) > 1:
+        return {}
+    result = {}
+    if ids:
+        result["replyToId"] = ids.pop()
+    if users:
+        result["replyToUid"] = users.pop()
+    return result
+
+
 def _transcript(raw, content, elements):
     candidates = []
     if "voiceText" in raw:
@@ -332,11 +408,21 @@ def normalize_analysis_message(raw, chat=None):
         parts = [{"type": part["type"] if isinstance(part.get("type"), str) and part["type"] else "other"}
                  for part in raw["parts"] if isinstance(part, dict)]
 
+    target = reply_target(raw)
+    for part in parts:
+        if part["type"] == "quote":
+            part["type"] = "reply"
+    if target is not None and not any(part["type"] == "reply" for part in parts):
+        parts.append({"type": "reply"})
     normalized = any(key in raw for key in ("analysisText", "text", "voiceText"))
+    # QCE may accompany explicit elements with a flattened string containing
+    # the quoted preview. Only direct text elements are the author's words.
+    if target is not None and isinstance(content, dict) and "elements" in content:
+        normalized = False
     if normalized:
         text = _string(raw.get("text"), "消息正文")
         voice = _transcript(raw, content, elements)
-        analysis = raw.get("analysisText")
+        analysis = None if target is not None and "text" in raw else raw.get("analysisText")
         analysis = _string(analysis, "分析正文") if analysis is not None else "\n".join(value for value in (text, voice) if value).strip()
     else:
         utterances = []
@@ -367,7 +453,8 @@ def normalize_analysis_message(raw, chat=None):
     return {"id": str(raw["id"]), "time": raw.get("time"),
             "timestamp": raw.get("timestamp"), "sender": normalize_sender(raw, chat or {}),
             "system": raw.get("system") is True or raw.get("type") == "system",
-            "analysisText": analysis, "text": text, "voiceText": voice, "parts": parts}
+            "analysisText": analysis, "text": text, "voiceText": voice, "parts": parts,
+            **(target or {})}
 
 
 def _jsonl(stream):

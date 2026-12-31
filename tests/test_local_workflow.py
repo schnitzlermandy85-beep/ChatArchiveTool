@@ -79,6 +79,7 @@ class LocalWorkflowTests(unittest.TestCase):
                     self.assertEqual(state['status'], 'complete', state['stage'])
                     summary = state['analysisSummary']
                     self.assertTrue(summary['demo'])
+                    self.assertEqual(api('history')['entries'], [])
                     report_dir = server.controller.analysis_last
                     self.assertTrue(report_dir.is_relative_to(user_data))
                     self.assertEqual(list(demo.parent.iterdir()), [demo])

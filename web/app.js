@@ -11,13 +11,13 @@ let platform = 'QQ',
   closing = false,
   offlineNotified = false;
 let activeView = 'export';
-let screenshotPending = false;
+let screenshotPending = false, intakePending = false;
 let wechatSupported = true,
   voiceAvailable = true,
   wechatMac = false;
 const importFields = typeof createImportFields === 'function' ? createImportFields() : null;
 function workspaceBusy() {
-  return !!state.busy || analysis.pending || screenshotPending || copyPending;
+  return !!state.busy || analysis.pending || screenshotPending || intakePending || copyPending;
 }
 async function api(path, body) {
   const options = { headers: { 'X-Archive-Token': auth } };
@@ -140,6 +140,7 @@ function ready() {
 }
 function refreshReadiness() {
   const busy = workspaceBusy();
+  $('intake-start').disabled = busy || !!importFields?.pending;
   $('try-demo').hidden = !demoArchive || !['export', 'analysis'].includes(activeView);
   $('try-demo').disabled = busy;
   $('start').querySelector('span').textContent = busy
@@ -173,6 +174,7 @@ function refreshReadiness() {
     busy && state.operation === 'connect' ? '连接中' : sessionItems.length ? '刷新' : '准备并连接 QQ';
   $('session-button').disabled = busy || !sessionItems.length;
   $('ready-hint').textContent = copyPending || state.localIO === 'save-text' ? '正在另存聊天记录'
+    : intakePending || state.localIO === 'intake' ? '正在本机识别文件'
     : state.localIO === 'participants' ? '正在读取微信昵称'
     : busy
     ? state.status === 'stopping'
@@ -338,12 +340,14 @@ function payload() {
   if (mode === 'import') {
     const media = platform === 'QQ' ? $('media').value.trim() : '';
     const confirmedSelf = importFields?.confirmedSelf();
+    const confirmedGroup = importFields?.confirmedGroup();
     return {
       platform,
       mode,
       source: $('source').value.trim(),
       media,
       ...(confirmedSelf ? { confirmedSelf } : {}),
+      ...(confirmedGroup ? {confirmedGroup} : {}),
       output: $('output').value,
       model: $('model').value,
       transcribe: (platform !== 'QQ' || !!media) && $('transcribe').checked,
@@ -501,6 +505,7 @@ $('analysis-stop').addEventListener('click', () => action('stop'));
 document.querySelectorAll('[data-platform]').forEach((button) =>
   button.addEventListener('click', () => {
     platform = button.dataset.platform;
+    if (platform === 'WeChat' && wechatMac) mode = 'import';
     updatePlatform();
   }),
 );
@@ -548,7 +553,7 @@ $('clear-dates').addEventListener('click', () => {
 });
 ['keyword', 'media', 'output'].forEach((id) => $(id).addEventListener('input', refreshReadiness));
 $('source').addEventListener('input', () => {
-  importFields?.reset();
+  importFields?.reset(null);
   refreshReadiness();
 });
 document.querySelectorAll('[data-browse]').forEach((button) =>
@@ -559,6 +564,10 @@ document.querySelectorAll('[data-browse]').forEach((button) =>
       const data = await api('browse', { kind: button.dataset.kind, category: button.dataset.category });
       if (['source', 'media'].includes(button.dataset.browse) && originPlatform !== platform) return;
       if (data.path) {
+        if (button.dataset.browse === 'source' && window.receiveChatFile) {
+          await window.receiveChatFile(data.path, true);
+          return;
+        }
         $(button.dataset.browse).value = data.path;
         flowUI?.prepareNext();
         if (button.dataset.browse === 'source') importFields?.reset();
@@ -612,10 +621,17 @@ $('exit').addEventListener('click', async () => {
     toast(e.message);
   }
 });
+for (const id of ['nav-history','mobile-history','flow-history'])
+  $(id).addEventListener('click', () => openHistory());
+for (const id of ['flow-evidence','analysis-evidence'])
+  $(id).addEventListener('click', () => openEvidence());
 $('analysis-folder').addEventListener('click', () => action('analysis/open-folder'));
 $('try-demo').addEventListener('click', () => {
   if (!confirmDemoSwitch()) return;
-  if (activeView === 'export' && flowUI) selectRelationship($('flow-role').value);
+  if (activeView === 'export' && flowUI) {
+    selectRelationship($('flow-role').value);
+    setSelfRole('analysis', selectedSelfRole('flow'));
+  }
   loadDemo();
 });
 document
@@ -665,6 +681,7 @@ async function poll() {
     await poll();
     const openExport = setupExportRoutes(config);
     if (typeof setupOnboarding === 'function') setupOnboarding(config, openExport);
+    if (typeof setupIntake === 'function') setupIntake();
   } catch (e) {
     toast(e.message);
   }

@@ -1,3 +1,9 @@
+## v0.4.0 文件交接、角色、群聊、依据与历史（2026-12-31）
+
+- 在独立数据目录中用合成记录覆盖浏览器文件拖放和原生路径交接、微信昵称核对、文件指纹变化、两人发言的群聊、角色恢复、明确回复校验、当前片段失效、历史对比和移除。内置示例不登记到历史。
+- 浏览器验证 320 像素窄屏、深色模式、键盘、减少动画和跨月数据缺口。真实 macOS WebKit 测试使用临时文件和独立粘贴板，系统打印两次沙盒扩展警告，窗口接收文件及识别昵称通过。
+- Apple 芯片 Mac 包验证应用重开、退出、OCR、合成 QQ 与微信、历史对比和匿名群聊报告。未使用用户聊天、真实登录、微信系统分享菜单或付费模型。GitHub Actions 的桌面包测试不包含真实登录或真人数据。
+
 ## v0.3.0 导出到报告与 12 种视角（2026-12-31）
 
 - Apple 芯片 Mac 本机回归 300 项，299 项通过，1 项 Windows 批处理检查跳过。前端行为测试、原生 WebKit 窗口与离线示例通过。
@@ -49,6 +55,8 @@ CHATARCHIVE_DATA_DIR="$PWD/.test-work/browser" python app.py --no-browser
 mkdir -p .test-work/screens
 CHATARCHIVE_SCREENSHOTS=.test-work/screens node tests/ui_browser.cjs "$(cat .test-work/browser/logs/current-url.txt)"
 CHATARCHIVE_SCREENSHOTS=.test-work/screens node tests/export_browser.cjs "$(cat .test-work/browser/logs/current-url.txt)"
+CHATARCHIVE_SCREENSHOTS=.test-work/screens node tests/insights_browser.cjs "$(cat .test-work/browser/logs/current-url.txt)"
+node tests/evidence_browser.cjs
 python scripts/smoke_mac_window.py
 ```
 

@@ -8,6 +8,8 @@ import re
 import statistics
 from typing import NamedTuple
 
+from relationship_roles import selected_self_role
+
 
 # A role selects what to look for. It never assigns either speaker a rank,
 # an occupation or a family position. Each rule describes words, not events.
@@ -333,6 +335,9 @@ def local_analysis(prepared, sentiment):
     elif matched and role not in ("friend", "family", "partner", "best_friend"):
         ranked = sorted(matched, key=lambda cue: sum(s.hits[cue.label] for s in speakers.values()), reverse=True)
         suggestions = [cue.action for cue in ranked[:2]] + [advice[1]]
+    direction = selected_self_role(role, preview.get("selfRole", ""))
+    if direction:
+        suggestions.insert(0, direction.advice)
     counts = sentiment["counts"]
     tagged = sentiment["total"] - counts["unmarked"]
     summary = (f"本次从“{label}”视角回顾 {stats['activeDays']:,} 个活跃日的 {stats['messageCount']:,} 条消息。"

@@ -18,27 +18,29 @@ function setupReportFlow(config) {
   $('flow-role').value = $('shot-role').value = 'friend';
   let chosenJob = '', lastResult = null, waiting = false;
   function groupChat() {
-    return mode === 'direct' && platform === 'QQ' && selectedSession !== null &&
-      sessionItems.find(s => s.index === selectedSession)?.kind === '群聊';
+    return (mode === 'direct' && platform === 'QQ' && selectedSession !== null &&
+      sessionItems.find(s => s.index === selectedSession)?.kind === '群聊') || importFields.groupCandidate;
   }
   function needsNames() {
     return $('flow-local').checked && mode === 'import' && platform === 'WeChat' &&
-      /\.(txt|zip)$/i.test($('source').value.trim()) && !importFields?.confirmedSelf();
+      importFields.native && !importFields.confirmedSelf() && !importFields.confirmedGroup();
   }
   // A user who asked for a report should not silently get only an archive.
   function requestIdentity() {
     if (!needsNames()) return false;
     const review = $('wechat-participants');
-    if ($('wechat-identities').hidden) review.click();
-    const target = $('wechat-identities').hidden ? review :
+    if ($('wechat-identities').hidden && !importFields.groupCandidate) review.click();
+    const target = importFields.groupCandidate ? $('wechat-group') : $('wechat-identities').hidden ? review :
       $('wechat-private').disabled ? $('wechat-self-1') : $('wechat-private');
     target.focus({preventScroll:true});
     $('wechat-identity').scrollIntoView({block:'center', behavior:scrollBehavior()});
     return true;
   }
   function plan() {
-    if (!$('flow-local').checked || groupChat() || needsNames()) return {};
-    return { reportFlow: { mode: 'local', relationship: $('flow-role').value } };
+    if (!$('flow-local').checked || needsNames()) return {};
+    const selfRole = groupChat() ? '' : selectedSelfRole('flow');
+    return { reportFlow: { mode:'local', relationship:$('flow-role').value, includeGroups:true,
+      ...(selfRole ? {selfRole} : {}) } };
   }
   async function resume(id, index) {
     if (waiting || workspaceBusy() || state.reportFlow?.id !== id) return;
@@ -85,14 +87,16 @@ function setupReportFlow(config) {
     const active = job && ['archiving','inspecting','analyzing','writing'].includes(phase);
     const exporting = state.busy && !state.localIO && ['import','export'].includes(state.operation);
     const available = state.result && phase !== 'archiving' && !(exporting && !job);
-    const reason = groupChat() ? '选中的是群聊，只能保存档案。报告仅适用于双人私聊。' : '';
+    const group = groupChat();
     const confirmNames = needsNames();
-    const auto = $('flow-local').checked && !reason;
+    const auto = $('flow-local').checked;
     const role = roles.get($('flow-role').value);
     const card = $('flow-card');
     card.classList.toggle('has-archive', !!available);
     card.classList.toggle('has-flow', !!job);
-    $('flow-role').disabled = $('flow-local').disabled = $('flow-archive').disabled = busy || waiting;
+    $('flow-role').disabled = $('flow-self-role').disabled = busy || waiting;
+    $('flow-local').disabled = $('flow-archive').disabled = busy || waiting;
+    $('shot-role').disabled = $('shot-self-role').disabled = $('shot-auto').disabled = busy;
     $('flow-settings').hidden = !!active || exporting;
     $('flow-next').hidden = !available || !!active;
     if (lastResult !== state.archiveRevision || active || exporting) {
@@ -101,12 +105,12 @@ function setupReportFlow(config) {
       lastResult = state.archiveRevision;
     }
     if (job && !active) $('task-progress').hidden = true;
-    $('flow-lens').hidden = !auto;
-    $('flow-local').disabled = busy || waiting || !!reason;
-    $('flow-local').closest('label').classList.toggle('unavailable', !!reason);
-    $('flow-archive').closest('label').classList.toggle('forced', !!reason);
-    $('flow-note').textContent = reason || (confirmNames ? '生成报告前请核对本人昵称，确认这是双人私聊。' :
-      auto ? '仅在本机分析。无法识别本人时会请你选择。' : '只保存聊天档案，不自动分析。');
+    card.classList.toggle('planning', !$('flow-next').hidden && $('flow-next').getAttribute('aria-expanded') === 'true');
+    $('flow-lens').hidden = !auto || group;
+    $('flow-group').hidden = !auto || !group;
+    $('flow-note').textContent = !auto ? '只保存聊天档案，不自动分析。' :
+      confirmNames ? (group ? '请确认所有消息来自同一群聊。' : '生成报告前请核对本人昵称，确认这是双人私聊。') :
+      group ? '仅在本机统计，群聊不会发送给 AI。' : '本机处理。若识别为群聊，将改用匿名群聊统计。';
     $('flow-hint').textContent = role?.hint || '';
     $('flow-identity').hidden = !identity;
     $('flow-success').hidden = !complete;
@@ -115,16 +119,24 @@ function setupReportFlow(config) {
       chosenJob = '';
       $('flow-people').replaceChildren();
     }
+    const groupResult = job?.relationship === 'group';
+    $('flow-evidence').hidden = !complete || !state.evidenceAvailable;
+    $('flow-evidence').disabled = busy;
+    $('flow-ai').hidden = $('flow-adjust').hidden = groupResult;
+    $('flow-history').hidden = !available;
     if (complete) {
-      $('flow-summary').textContent = job.relationshipLabel + '视角 · ' +
-        Number(state.analysisSummary.messageCount).toLocaleString() + ' 条消息 · 离线分析';
+      const summary = state.analysisSummary;
+      const roleName = summary.selfRoleLabel ? ' · 我是' + summary.selfRoleLabel : '';
+      $('flow-summary').textContent = (groupResult ? '群聊 · ' + summary.memberCount + ' 位发言者' :
+        job.relationshipLabel + '视角' + roleName) + ' · ' + Number(summary.messageCount).toLocaleString() + ' 条消息';
+      $('flow-open').firstChild.textContent = groupResult ? '打开群聊报告 ' : '打开关系报告 ';
     }
     for (const id of ['flow-open','flow-adjust','flow-ai']) $(id).disabled = busy || waiting;
     $('flow-stats').hidden = !available && !state.busy;
     $('open-archive').hidden = $('open-folder').hidden = !available;
     if (!available) $('save-copy').hidden = true;
     $('after-export-analysis').hidden = !available || complete || identity || !!active ||
-      phase === 'archive_only' || state.summary?.analysisEligible === false;
+      phase === 'archive_only' || (state.summary?.analysisEligible === false && !state.summary?.isGroup);
     $('flow-copy').hidden = !job && !state.result && !busy && (state.operation === 'analyze' || ['ready', 'connected', 'installed'].includes(state.status));
     $('flow-steps').hidden = !job && (!auto || !!available);
     const timing = {archiving:0, inspecting:1, identity:1, analyzing:1, writing:2, complete:3};
@@ -150,13 +162,13 @@ function setupReportFlow(config) {
     if (!busy) {
       const verb = mode === 'import' ? '整合' : '导出';
       $('start').querySelector('span').textContent = auto ? verb + '并生成报告' : '开始' + verb;
-      if (ready() && auto) $('ready-hint').textContent = role.label + '视角 · 全程本机处理';
-      if (ready() && !auto && !reason) $('ready-hint').textContent = '只保存档案，不生成报告';
+      if (ready() && auto) $('ready-hint').textContent = (group ? '匿名群聊统计' : role.label + '视角') + ' · 本机分析';
+      if (ready() && !auto) $('ready-hint').textContent = '只保存档案，不生成报告';
       if (confirmNames) {
-        $('start').querySelector('span').textContent = $('wechat-identities').hidden ? '读取微信昵称' : '核对私聊身份';
+        $('start').querySelector('span').textContent = group ? '核对群聊来源' : $('wechat-identities').hidden ? '读取微信昵称' : '核对私聊身份';
         $('ready-hint').textContent = '无需分析时可选「仅保存档案」';
       }
-      if (identity) $('ready-hint').textContent = '上方可继续本次分析，重新导出将结束这次选择。';
+      if (identity && !card.classList.contains('planning')) $('ready-hint').textContent = '上方可继续本次分析，重新导出将结束这次选择。';
     }
     $('start').disabled = busy || waiting || !ready();
     $('shot-role').hidden = !$('shot-auto').checked;
@@ -172,7 +184,7 @@ function setupReportFlow(config) {
     $('analysis-archive').value = path;
     $('analysis-begin').value = $('analysis-end').value = '';
     invalidateAnalysisArchive();
-    if (job) selectRelationship(job.relationship);
+    if (job && selectRelationship(job.relationship)) setSelfRole('analysis', job.selfRole || '');
     updateAnalysisMode(modeName);
     if (!await inspectAnalysisArchive(job?.phase === 'complete' ? job.id : undefined)) return;
     const persons = analysis.inspection.participants;
@@ -187,8 +199,11 @@ function setupReportFlow(config) {
   $('flow-next').addEventListener('click', () => {
     const expanded = $('flow-next').getAttribute('aria-expanded') !== 'true';
     $('flow-next').setAttribute('aria-expanded', String(expanded));
-    $('flow-next').textContent = expanded ? '收起下一次导出设置' : '开始下一次导出';
+    $('flow-next').textContent = expanded ? '返回上一次结果' : '开始下一次导出';
+    render();
   });
+  setSelfRole('flow');
+  setSelfRole('shot');
   $('flow-open').addEventListener('click', () => $('analysis-open-report').click());
   $('flow-adjust').addEventListener('click', () => review('local'));
   $('flow-ai').addEventListener('click', () => review('ai'));

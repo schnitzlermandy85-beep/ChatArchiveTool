@@ -9,7 +9,11 @@ from core import ROOT,QCE,QCEError,bundle,Cancelled,safe_child,child_command
 from wechat_adapter import export_wechat,bundle_wechat,runtime_path
 from relationship import inspect_archive,prepare_analysis,analyze_prepared
 from relationship_report import write_report
-from report_flow import ExportReport
+from report_flow import ExportReport, saved_group, check_group_stamp
+from report_history import ReportHistory
+from file_intake import FileIntake
+from evidence import EvidenceIndex
+from group_report import analyze_group, write_group_report
 from relationship_roles import public_roles
 import desktop_exporters
 import native_share
@@ -19,7 +23,8 @@ from platform_support import data_root,wechat_supported,require_wechat_support,o
 DEMO_SOURCE = ROOT / 'examples' / 'synthetic-chat' / 'messages.jsonl'
 WEB_ASSETS = ('style.css', 'app.js', 'analysis.js', 'screenshots.js', 'workspace.js',
               'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css',
-              'flow.js', 'flow.css', 'roles.js', 'roles.css')
+              'flow.js', 'flow.css', 'roles.js', 'roles.css', 'intake.js', 'intake.css',
+              'evidence.js', 'evidence.css', 'history.js', 'history.css')
 ONBOARDING_FILE = 'onboarding.local.json'
 # Version the tour separately from app releases. No session or user data is persisted.
 ONBOARDING_MARKER = b'{"completedVersion":1}\n'
@@ -73,10 +78,14 @@ class Controller:
   self.lock=threading.RLock();self.stop=threading.Event();self.last=None;self.sessions=[];self.token='';self.logs=[];self.seq=0
   self.analysis_last=None;self.analysis_preview=None;self.flow=None
   self.screenshots=screenshot_import.ScreenshotImport()
+  self.history=ReportHistory(data_root(ROOT))
+  self.intake=FileIntake()
+  self.evidence=None
   self.state={'busy':False,'operation':None,'status':'ready','stage':'准备好后，开始创建你的聊天档案。','progress':None,'messageCount':None,'voiceCount':None,'result':False,'summary':None,'connection':'未连接','wechatSupported':wechat_supported(),'wechatReady':wechat_supported() and (runtime_path()/'wechatauto').exists()}
   self.state.update(desktop_exporters.status(),**native_share.share_status())
   if sys.platform=='darwin':self.state['wechatReady']=desktop_exporters.status().get('wechatReady',False)
-  self.state.update(analysisArchive='',analysisResult=False,analysisReportUrl='',analysisSummary=None)
+  self.state.update(analysisArchive='',analysisResult=False,analysisReportUrl='',analysisSummary=None,
+                    evidenceId='',evidenceAvailable=False)
   security=pathlib.Path.home()/'.qq-chat-exporter/security.json'
   if security.exists():
    try:self.token=json.loads(security.read_text(encoding='utf-8'))['accessToken']
@@ -167,8 +176,14 @@ class Controller:
   self.reset_report()
   self.state.update(analysisArchive=str(target),archiveRevision=secrets.token_urlsafe(12),result=True)
  def reset_report(self):
-  self.analysis_last=None
-  self.state.update(analysisResult=False,analysisReportUrl='',analysisSummary=None)
+  self.analysis_last=self.evidence=None
+  self.state.update(analysisResult=False,analysisReportUrl='',analysisSummary=None,evidenceId='',evidenceAvailable=False)
+ def read_evidence(self,p):
+  with self.lock:
+   if (self.state['busy'] or not self.state['evidenceAvailable'] or set(p)!={'id'}
+       or p['id']!=self.state['evidenceId'] or self.evidence is None):
+    raise ValueError('这份报告的会话依据已失效，请重新分析后查看。')
+   return self.evidence.read()
  def resume_report(self,p):
   with self.lock:
    if self.state['busy'] or self.flow is None:raise ValueError('任务已变化，请查看当前导出结果')
@@ -185,7 +200,13 @@ class Controller:
   messages_only=p.get('messagesOnly',False)
   if not isinstance(messages_only,bool) or (messages_only and (mode,platform)!=('direct','QQ')):
    raise ValueError('仅消息选项适用于 QQ 直接导出')
+  group=p.get('confirmedGroup')
   confirmed=p.get('confirmedSelf')
+  if group is not None:
+   if ((mode,platform)!=('import','WeChat') or confirmed is not None or not isinstance(group,dict)
+       or set(group)!={'groupChat','fingerprint'} or group['groupChat'] is not True
+       or not isinstance(group['fingerprint'],str) or not group['fingerprint']):
+    raise ValueError('请重新核对微信记录，确认选段来自同一个群聊')
   if confirmed is not None:
    if ((mode,platform)!=('import','WeChat') or not isinstance(confirmed,dict)
        or set(confirmed)!={'name','privateChat','fingerprint'} or confirmed['privateChat'] is not True
@@ -211,12 +232,14 @@ class Controller:
    if not src or not pathlib.Path(src).exists():raise ValueError('请选择消息导出文件或目录')
    if platform=='QQ' and media and not pathlib.Path(media).is_file():raise ValueError('请检查 QQ 媒体 ZIP 路径，或移除媒体包后只导入消息')
    identity=[platform,str(pathlib.Path(src).resolve()),str(pathlib.Path(media).resolve()) if platform=='QQ' and media else '']
+   if group is not None:identity.extend(['group',group['fingerprint']])
    if confirmed is not None:identity.extend([confirmed['name'],confirmed['fingerprint']])
   target=dest/('chat-'+hashlib.sha256(json.dumps(identity,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:12])
   def job():
    if platform=='WeChat':
     source=export_wechat(keyword,target,dbdir,self.log,self.stop,filters) if mode=='direct' else src
     options={'confirmed_self':confirmed} if confirmed is not None else {}
+    if group is not None:options['confirmed_group']=group
     summary=bundle_wechat(source,target,model,transcribe,self.log,self.stop,filters,**options)
    else:
     options={'messages_only':True} if messages_only else {}
@@ -224,7 +247,9 @@ class Controller:
     summary=bundle(a,b,target,model,transcribe,self.log,self.stop,
                    **({'group_chat':True} if peer and int(peer['chatType'])==2 else {}))
    stage='聊天档案已保存，可另存为 TXT 或 CSV，也可以继续分析。'
-   if summary.get('analysisEligible') is False:
+   if summary.get('isGroup') is True:
+    stage='群聊档案已保存，可在「关系分析」中读取并生成群聊报告。'
+   elif summary.get('analysisEligible') is False:
     stage='聊天档案已保存，可以浏览和另存。关系分析需要身份明确的双人私聊。'
    with self.lock:
     self.select_archive(target)
@@ -240,6 +265,10 @@ class Controller:
    if self.state['busy']:raise ValueError('当前任务正在运行，请等待完成后加载档案')
    source=str(p.get('archive') or self.state['analysisArchive'] or '').strip()
   if not source:raise ValueError('请先导出聊天记录，或选择已有档案文件夹')
+  group=saved_group(source) if not p.get('flowId') else None
+  if group:
+   return {'groupArchive':True,'participants':[],'messageCount':group['preview']['coverage']['totalMessages'],
+           'quality':{'isGroup':True},'sourceFormat':'chatarchive/1'}
   inspected=inspect_archive(source)
   if p.get('flowId'):
    with self.lock:
@@ -250,7 +279,7 @@ class Controller:
   quality=inspected['quality'];warnings=list(quality.get('warnings',[]))
   if quality.get('unresolvedSenders'):warnings.append(f"有 {quality['unresolvedSenders']} 条消息身份未确认，需要修复导出映射后分析")
   if quality.get('invalidTimes'):warnings.append(f"{quality['invalidTimes']} 条消息时间无效，将从统计中排除")
-  if quality.get('isGroup') or len(inspected['participants'])!=2:warnings.append('初版仅支持两位可识别参与者的私聊')
+  if quality.get('isGroup') or len(inspected['participants'])!=2:warnings.append('双人报告需要两位可识别的发言者。群聊源文件请从「聊天导出」整合并生成报告。')
   if not quality.get('identitySource') and any(person.get('identityFromName') for person in inspected['participants']):warnings.append('部分身份依据显示名区分，请留意改名或重名')
   quality['warnings']=warnings
   return inspected
@@ -259,13 +288,18 @@ class Controller:
    if self.state['busy']:raise ValueError('当前任务正在运行，请等待完成后预览分析')
    source=str(p.get('archive') or self.state['analysisArchive'] or '').strip()
   if not source:raise ValueError('请选择聊天档案')
-  options={key:p[key] for key in ('selfId','begin','end','customPrompt','batchChars','mode') if key in p}
+  options={key:p[key] for key in ('selfId','selfRole','begin','end','customPrompt','batchChars','mode') if key in p}
   if options.get('mode')=='local':options.pop('customPrompt',None)
   destination=None
   if options.get('mode')=='ai':
    from relationship import api_destination
    destination=api_destination(p.get('endpoint'),p.get('model'))
-  prepared=prepare_analysis(source,p.get('relationship','friend'),options)
+  if p.get('relationship')=='group':
+   if set(p)!={'archive','mode','relationship'} or options.get('mode')!='local':
+    raise ValueError('群聊只支持本机统计，请读取已保存的群聊档案。')
+   prepared=saved_group(source)
+   if not prepared:raise ValueError('请从「聊天导出」整合群聊记录，核对后生成报告。')
+  else:prepared=prepare_analysis(source,p.get('relationship','friend'),options)
   preview_id=secrets.token_urlsafe(24)
   with self.lock:
    if self.state['busy']:raise ValueError('当前任务正在运行，请稍后重新预览')
@@ -303,42 +337,63 @@ class Controller:
   parent=source.parent if source.is_file() else source
   demo=source.resolve()==DEMO_SOURCE.resolve()
   if demo:parent=data_root(ROOT)/'exports'/'synthetic-chat'
+  elif self.intake.owns(source):parent=data_root(ROOT)/'exports'/'imported-reports'
   target=parent/'relationship-reports'/(datetime.datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3))
-  self.log('开始关系分析：'+prepared['preview']['relationshipLabel'])
-  try:
-   report=analyze_prepared(prepared,config,self.log,self.stop)
-  finally:
-   if config is not None:config.clear()
+  is_group=bool(flow and flow.is_group) or '_groupStamp' in prepared
+  check_group_stamp(prepared)
+  evidence=None
+  if is_group:
+   self.log('开始群聊分析：只在本机统计')
+   report=analyze_group(source,stop=self.stop)
+  else:
+   self.log('开始关系分析：'+prepared['preview']['relationshipLabel'])
+   try:
+    report=analyze_prepared(prepared,config,self.log,self.stop)
+   finally:
+    if config is not None:config.clear()
+   try:evidence=EvidenceIndex(prepared,report)
+   except Exception:self.log('本次无法提供上下文回看，报告仍将保存。')
   if demo:report['summary']='本报告使用程序生成的示例对话，仅用于演示。'+report['summary']
   if self.stop.is_set():raise Cancelled('关系分析已停止，没有发布新报告')
   if flow:
    flow.check_archive()
    with self.lock:
-    flow.update('writing','正在绘制图表与生成关系报告')
+    flow.update('writing','正在绘制图表与生成报告')
     self.state.update(progress=92)
-  self.log('正在绘制图表与生成关系报告')
+  self.log('正在绘制图表与生成报告')
   # Stage the HTML and JSON together on the same volume. On cancellation or
   # a write failure, never expose a half-written report in the output folder.
   target.parent.mkdir(parents=True,exist_ok=True)
   with tempfile.TemporaryDirectory(prefix='.draft-',dir=target.parent) as temporary:
    staged=pathlib.Path(temporary)/'ready'
-   path=target/pathlib.Path(write_report(report,staged)).name
+   writer=write_group_report if is_group else write_report
+   path=target/pathlib.Path(writer(report,staged)).name
    with self.lock:
     if self.stop.is_set():raise Cancelled('关系分析已停止，没有发布新报告')
     if flow:flow.check_archive()
+    check_group_stamp(prepared)
     staged.rename(target)
-    self.publish_report(report,path,flow,demo)
-  self.log('关系报告已保存：'+str(path))
- def publish_report(self,report,path,flow,demo):
+    self.publish_report(report,path,flow,demo,evidence)
+  self.log(('群聊' if is_group else '关系')+'报告已保存：'+str(path))
+ def publish_report(self,report,path,flow,demo,evidence):
   self.analysis_last=path.parent
+  self.evidence=evidence if evidence is not None and evidence.available else None
+  self.state.update(evidenceAvailable=self.evidence is not None,
+                    evidenceId=secrets.token_urlsafe(20) if self.evidence is not None else '')
+  if not demo:
+   try:self.history.record(path.parent,report)
+   except Exception:self.log('报告已生成，但无法写入本机历史。可在报告文件夹中查看。')
   failed_ai=report.get('aiStatus',{}).get('state')=='failed'
   stage='AI 分析未完成，已生成本地统计报告。详情见报告与处理记录。' if failed_ai else '关系报告已生成。可查看互动节奏、情感线索与沟通建议。'
+  if report.get('relationship')=='group':stage='群聊统计报告已生成。'
   if flow:
    stage='聊天档案和离线报告均已保存。'
    flow.update('complete',stage)
   self.state.update(status='complete',stage=stage,progress=100,analysisResult=True,
                     analysisReportUrl='/analysis/report.html',analysisSummary={
-                    'relationshipLabel':report['relationshipLabel'],'mode':'local_fallback' if failed_ai else report['mode'],
+                    'relationshipLabel':report['relationshipLabel'],'relationship':report.get('relationship'),
+                    'selfRoleLabel':report.get('selfRoleLabel',''),'memberCount':report['stats'].get('memberCount'),
+                    'replyCount':report['stats'].get('replyCount'),'mode':'local_fallback' if failed_ai else report['mode'],
                     'messageCount':report['stats'].get('messageCount',0),'coverage':report.get('coverage',{}),
                     'sentiment':report.get('sentiment',{}).get('counts',{}),'demo':demo})
  def install(self):
@@ -428,6 +483,12 @@ class Controller:
    self.stop.set();self.state.update(status='stopping',stage='正在结束当前阶段，请稍候。已完成的档案会保留。')
 
 class LocalHTTPServer(ThreadingHTTPServer):
+ def server_close(self):
+  super().server_close()
+  controller=getattr(self,'controller',None)
+  if controller is not None:
+   controller.intake.close()
+   controller.screenshots.close()
  def server_bind(self):
   # HTTPServer otherwise performs reverse DNS on 127.0.0.1 during startup.
   # This local-only application never needs a network-resolved hostname.
@@ -454,6 +515,18 @@ def make_server(controller=None,port=0):
    elif path[1:] in WEB_ASSETS and path.startswith('/'):
     f=ROOT/'web'/path[1:];self.send(200,f.read_bytes(),'text/css; charset=utf-8' if path.endswith('css') else 'text/javascript; charset=utf-8')
    elif path=='/api/state' and self.authenticated():self.send(200,controller.snapshot())
+   elif path=='/api/history' and self.authenticated():
+    try:self.send(200,{'entries':controller.history.entries()})
+    except (ValueError,OSError):self.send(400,{'error':'无法读取本机历史，请检查应用数据目录。'})
+   elif path.startswith('/history/'):
+    cookie=self.headers.get('Cookie','')
+    if 'archive_session='+auth not in cookie.split('; '):
+     self.send(403,{'error':'报告不可用'});return
+    match=re.fullmatch(r'/history/([a-zA-Z0-9_-]{1,100})/report[.]html',path)
+    try:
+     if not match:raise ValueError('无效报告')
+     self.send(200,controller.history.read_html(match[1]),'text/html; charset=utf-8',archive=True)
+    except (ValueError,OSError):self.send(404,{'error':'这份报告已移除、移动或发生变化。'})
    elif path=='/api/diagnostics' and self.authenticated():self.send(200,desktop_exporters.diagnostics())
    elif path=='/api/config' and self.authenticated():self.send(200,{'relationshipRoles':public_roles(),'onboardingSeen':onboarding_seen(),'demoArchive':str(DEMO_SOURCE) if DEMO_SOURCE.is_file() else '', 'screenshotAvailable':screenshot_import.capability(),'output':str(data_root(ROOT)/'exports'),**desktop_exporters.status(),**native_share.share_status(),'wechatSupported':wechat_supported(),'voiceAvailable':voice_available(),'model':model_path(),'address':'http://127.0.0.1:40653','tokenDetected':bool(controller.token),'wechatReady':controller.state['wechatReady']})
    elif path.startswith('/archive/') or path.startswith('/analysis/'):
@@ -474,10 +547,32 @@ def make_server(controller=None,port=0):
    try:
     length=int(self.headers.get('Content-Length',0))
     route=urllib.parse.urlsplit(self.path).path
+    if route=='/api/intake/upload':
+     if self.headers.get('Content-Type','').split(';')[0]!='application/octet-stream':
+      raise ValueError('拖入的文件格式不正确')
+     name=urllib.parse.unquote(self.headers.get('X-File-Name',''),errors='strict')
+     with controller.local_io('intake'):
+      self.connection.settimeout(45)
+      result=controller.intake.receive(self.rfile,length,name)
+     self.send(200,result);return
     limit=12*1024*1024 if route=='/api/screenshots/upload' else 2*1024*1024 if route=='/api/screenshots/export' else 65536
     if not 0<length<=limit or self.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError('请求格式不正确')
     p=json.loads(self.rfile.read(length));path=urllib.parse.urlsplit(self.path).path
     if not isinstance(p,dict):raise ValueError('请求格式不正确')
+    if path=='/api/intake/inspect':
+     if set(p)!={'path'} or not isinstance(p['path'],str) or not p['path'].strip():
+      raise ValueError('请选择聊天文件或文件夹')
+     with controller.local_io('intake'):info=controller.intake.inspect(p['path'])
+     self.send(200,info);return
+    if path=='/api/analysis/evidence':
+     self.send(200,controller.read_evidence(p));return
+    if path.startswith('/api/history/'):
+     if path=='/api/history/compare' and set(p) in ({'id'},{'id','otherId'}):
+      self.send(200,controller.history.compare(p['id'],p.get('otherId')));return
+     if path=='/api/history/forget' and set(p)=={'id'}:controller.history.forget(p['id'])
+     elif path=='/api/history/clear' and not p:controller.history.clear()
+     else:raise ValueError('无效的报告历史操作')
+     self.send(200,{'entries':controller.history.entries()});return
     if path.startswith('/api/screenshots/'):
      flow=ExportReport.from_payload(p.pop('reportFlow',None),'screenshots') if path.endswith('/export') else None
      with controller.lock:

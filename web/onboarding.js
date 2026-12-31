@@ -6,7 +6,6 @@ function setupOnboarding(config, openExport) {
   const dialog = $('onboarding');
   const scenes = [$('tour-source'), $('tour-perspective'), $('tour-report')];
   const choices = [...dialog.querySelectorAll('[name="tour-relationship"]')];
-  const roles = new Map((config.relationshipRoles || []).map((role) => [role.id, role]));
   const hints = {
     friend: '朋友视角关注互助和共同活动',
     family: '亲人视角关注照顾和分工',
@@ -23,10 +22,17 @@ function setupOnboarding(config, openExport) {
   let replaying = false;
   let saving = false;
   const currentChoice = () => choices.find((item) => item.checked);
+  const currentSelfRole = () => roleCatalog.get(currentChoice().value)?.selfRoles
+    ?.find(item => item.id === selectedSelfRole('tour'));
   function updateTip() {
     if (step !== 1) return;
     const id = currentChoice().value;
-    const role = roles.get(id);
+    const role = roleCatalog.get(id);
+    const side = currentSelfRole();
+    if (side) {
+      $('tour-tip').textContent = '我是' + side.label + '，对方是' + side.otherLabel + ' · ' + side.hint;
+      return;
+    }
     $('tour-tip').textContent = role?.hint ? role.label + ' · ' + role.hint : hints[id] || role?.label || '';
   }
   function replayAnimation() {
@@ -50,9 +56,11 @@ function setupOnboarding(config, openExport) {
     $('tour-demo').hidden = index !== 2;
     $('tour-demo').querySelector('span').textContent = demoArchive ? '生成示例报告' : '去关系分析';
     if (index === 2) {
-      const label = roles.get(currentChoice().value)?.label;
+      const label = roleCatalog.get(currentChoice().value)?.label;
+      const side = currentSelfRole();
       $('tour-tip').textContent = demoArchive
-        ? (label ? label + '视角 · ' : '') + '1,724 条合成消息，无需登录或 API 密钥'
+        ? (label ? label + '视角 · ' : '') + (side ? '我是' + side.label + ' · ' : '') +
+          '1,724 条合成消息，无需登录或 API 密钥'
         : '当前未找到内置示例，请选择自己的聊天档案';
     }
     updateTip();
@@ -68,6 +76,7 @@ function setupOnboarding(config, openExport) {
     replaying = replay;
     $('tour-self').value = 'self';
     if (!chooseRole('tour', selectedRelationship())) chooseRole('tour', 'friend');
+    if ($('tour-self-role')) setSelfRole('tour', '');
     $('tour-skip').textContent = replay ? '关闭教程' : '跳过教程';
     showStep(0, false);
     if (dialog.showModal) dialog.showModal();
@@ -109,6 +118,7 @@ function setupOnboarding(config, openExport) {
     }
     if (!confirmDemoSwitch()) return;
     if (!selectRelationship(currentChoice().value)) return toast('请选择可用的关系视角。');
+    setSelfRole('analysis', selectedSelfRole('tour'));
     finish();
     loadDemo({ asOther: $('tour-self').value === 'other' });
   }
@@ -121,6 +131,7 @@ function setupOnboarding(config, openExport) {
   $('tour-own').addEventListener('click', chooseArchive);
   $('demo-own').addEventListener('click', chooseArchive);
   for (const button of choices) button.addEventListener('change', updateTip);
+  $('tour-self-role')?.addEventListener('change', updateTip);
   for (const [id, source] of [['tour-export', 'QQ'], ['tour-wechat', 'WeChat']]) {
     $(id).addEventListener('click', () => {
       finish();

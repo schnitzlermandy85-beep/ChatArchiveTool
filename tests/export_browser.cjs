@@ -36,7 +36,7 @@ const out = process.env.CHATARCHIVE_SCREENSHOTS;
     assert.ok(!('token' in data));
     await p.waitForFunction(([name, n]) => state.status === 'complete' && !state.busy &&
       state.summary?.platform === name && state.messageCount === n, [platform, count]);
-    assert.deepEqual(data.reportFlow, {mode:'local', relationship:platform === 'QQ' ? 'colleague' : 'parent_child'});
+    assert.deepEqual(data.reportFlow, {mode:'local', includeGroups:true, relationship:platform === 'QQ' ? 'colleague' : 'parent_child'});
     if (platform === 'QQ') {
       assert.equal(await p.evaluate(() => state.analysisResult), false);
       await p.waitForSelector('#flow-identity');
@@ -123,6 +123,11 @@ const out = process.env.CHATARCHIVE_SCREENSHOTS;
     await p.waitForSelector('#wechat-identities');
     await p.check('#wechat-self-1');
     await p.check('#wechat-private');
+    await p.check('#wechat-group');
+    assert.ok(await p.isHidden('#wechat-identities'));
+    assert.ok(await p.isHidden('#flow-lens'));
+    assert.ok(!await p.isChecked('#wechat-private'));
+    await p.uncheck('#wechat-group');
     await p.check('#wechat-self-2');
     assert.ok(!(await p.isChecked('#wechat-private')));
     await p.check('#wechat-private');

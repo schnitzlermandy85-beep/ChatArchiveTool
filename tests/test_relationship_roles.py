@@ -23,7 +23,7 @@ class RoleTests(unittest.TestCase):
         self.assertEqual({r["group"] for r in roles}, {"亲友", "亲密", "学习", "工作", "生活"})
         self.assertEqual(RELATIONSHIPS, {r["id"]: r["label"] for r in roles})
         for role in roles:
-            self.assertEqual(set(role), {"id", "label", "group", "hint", "icon"})
+            self.assertEqual(set(role), {"id", "label", "group", "hint", "icon", "selfRoles"})
             self.assertRegex(role["icon"], r"^[\u4e00-\u9fff]$")
             self.assertTrue(10 <= len(role["hint"]) <= 18)
         roles[0]["label"] = "MUTATED"

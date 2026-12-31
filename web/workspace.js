@@ -1,13 +1,16 @@
 'use strict';
 // The desktop WebView and default browser have separate cookie stores.
-// Open the root first, then navigate to one of two fixed, authenticated routes.
+// Open the root first, then navigate to a validated, authenticated route.
 if (window.location?.hash === '#open-report') window.location.replace('/analysis/report.html');
 if (window.location?.hash === '#open-archive') window.location.replace('/archive/index.html');
 
+const historyHandoff = /^#open-history-([A-Za-z0-9_-]{1,100})$/.exec(window.location?.hash || '');
+if (historyHandoff) window.location.replace('/history/' + historyHandoff[1] + '/report.html');
+
 const pages = {
-  export: ['聊天导出', '将文字、图片和语音保存为可离线浏览的档案。'],
+  export: ['聊天导出', '保存聊天档案，自动生成私聊或群聊报告。'],
   screenshots: ['截图导入', '在 Mac 上识别聊天截图，核对内容后生成档案。'],
-  analysis: ['关系分析', '从两个人的对话中回顾互动节奏、情感表达与沟通方式。'],
+  analysis: ['关系分析', '回顾私聊互动与情感表达，或查看群聊参与和回复。'],
   help: ['使用帮助', '按主题浏览，或搜索你遇到的问题。'],
 };
 

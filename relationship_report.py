@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 from typing import Any
 from analysis_input import archive_limitations
-from relationship_roles import RELATIONSHIPS as RELATIONSHIP_LABELS, ROLE_PROFILES
+from relationship_roles import RELATIONSHIPS as RELATIONSHIP_LABELS, ROLE_PROFILES, selected_self_role
 from report_figures import circadian_chart, sentiment_chart
 from report_method import method_dialog, method_figure
 from report_monthly import monthly_figure
@@ -378,6 +378,10 @@ def _render(data: dict) -> str:
     parts.append(f'<p>本次从{_e(relation)}视角出发{_e(focus)}。共纳入 {_number(stats.get("messageCount"))} 条有效消息，'
                  f'分布在 {_number(stats.get("activeDays"))} 天。双方以别名表示。时间统一为 UTC+08:00，'
                  f'相邻消息间隔超过 {threshold} 分钟时划分新会话。</p>')
+    if data.get("selfRole"):
+        direction = selected_self_role(role_id, data["selfRole"])
+        parts.append(f'<p>用户指定本人为{_e(direction.label)}，对方为{_e(direction.other_label)}。'
+                     f'该选择只用于组织问题和建议，不改变统计结果。{_e(direction.question)}</p>')
     parts.append(f'<p>{_e(coverage_description)}已有语音转写按文字处理，附件内容不参与分析。</p>')
     if framework:
         primary = _cited_theory(framework["primaryTheory"], references)

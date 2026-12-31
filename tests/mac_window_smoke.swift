@@ -6,7 +6,7 @@ import WebKit
 @main
 struct WindowSmoke {
     @MainActor
-    static func main() {
+    static func main() throws {
         let home = URL(string: CommandLine.arguments[1])!
         let routes = WindowRoutes(home)!
         let docs = "https://mac.weixin.qq.com/"
@@ -17,12 +17,41 @@ struct WindowSmoke {
         }
         for blocked in ["file:///tmp/none", "mailto:test@example.org", "https://mac.weixin.qq.com.evil.invalid/",
                         "javascript:alert(0)", "data:text/plain,hello", home.absoluteString + "api/state",
+                        "http://localhost:\(home.port!)/history/ok/report.html",
+                        home.absoluteString + "history//report.html", home.absoluteString + "history/x.y/report.html",
+                        home.absoluteString + "history/a%2Fb/report.html", home.absoluteString + "history/a/b/report.html",
+                        home.absoluteString + "history/a/report.html?x=1", home.absoluteString + "history/a/report.html#x",
                         home.absoluteString + "analysis/report.html?token=test", home.absoluteString + "archive/image.jpg"] {
             precondition(routes.destination(URL(string: blocked)!) == .blocked)
         }
 
+        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("合成对话 ' #1.txt")
+        try "·小甲\n2026年10月8日 08:30\n早上好\n\n·小乙\n2026年10月8日 09:00\n你好"
+            .write(to: file, atomically: true, encoding: .utf8)
+        let link = folder.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let unsupported = folder.appendingPathComponent("other.html")
+        try Data().write(to: unsupported)
+        precondition(ChatFile.accepts(file))
+        for invalid in [home, folder, link, unsupported, folder.appendingPathComponent("missing.zip"),
+                        URL(string: "file://remote.invalid/chat.zip")!] {
+            precondition(!ChatFile.accepts(invalid))
+        }
+
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
+        let drag = NSPasteboard.withUniqueName()
+        defer { drag.releaseGlobally() }
+        precondition(drag.writeObjects([file as NSURL]))
+        let dropped = ChatFile.dragged(from: drag)
+        precondition(dropped?.map(\.path) == [file.path])
+        drag.clearContents()
+        precondition(drag.writeObjects([unsupported as NSURL]))
+        precondition(ChatFile.dragged(from: drag) == nil)
         var launched = [URL]()
         let pane = ArchiveWindow(routes: routes) { launched.append($0) }
         pane.installMenus(browser: NSMenuItem(), quit: NSMenuItem())
@@ -73,6 +102,7 @@ struct WindowSmoke {
         let targets = [
             ("/analysis/report.html", home.absoluteString + "#open-report"),
             ("/archive/index.html", home.absoluteString + "#open-archive"),
+            ("/history/Abc9-_a/report.html", home.absoluteString + "#open-history-Abc9-_a"),
             (docs, docs)
         ]
         for (index, pair) in targets.enumerated() {
@@ -87,6 +117,26 @@ struct WindowSmoke {
         pane.view.evaluateJavaScript("location.href = '/api/state'")
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         precondition(pane.view.url == analysis && launched.count == targets.count)
-        print("PASS: macOS WebKit, first-run onboarding, synthetic offline report, ephemeral session, zoom, browser destinations, restricted navigation")
+        pane.receiveFiles(dropped!)
+        waitForElement("#wechat-identities:not([hidden])")
+        var received: String?
+        let verify = """
+            if (!window.chatArchiveDesktop) return "missing desktop marker";
+            if (document.getElementById('wechat-private').checked ||
+                document.querySelector('input[name=wechat-self]:checked')) return "unexpected confirmation";
+            if (document.getElementById('wechat-name-1').textContent !== '小甲') return "missing nickname";
+            return document.getElementById('source').value;
+            """
+        pane.view.callAsyncJavaScript(verify, arguments: [:], in: nil, in: .page) { result in
+            if case .success(let value) = result { received = value as? String }
+            else { received = "script failed" }
+        }
+        awaitCondition("native file handoff without automatic confirmation") { received != nil }
+        // Python resolves /var to /private/var on macOS. Compare the files,
+        // allowing only this kind of symlink normalization in parent folders.
+        guard let path = received, path.hasPrefix("/"),
+              URL(fileURLWithPath: path).resolvingSymlinksInPath() == file.resolvingSymlinksInPath()
+        else { fputs("Handoff: synthetic input or identity state did not match\n", stderr); exit(1) }
+        print("PASS: macOS WebKit, first-run onboarding, synthetic offline report, local file handoff, ephemeral session, zoom, browser destinations, restricted navigation")
     }
 }

@@ -30,6 +30,7 @@ def check():
             try:
                 subprocess.run([str(test), f'http://127.0.0.1:{server.server_port}/'],
                                timeout=60, check=True)
+                assert server.controller.last is None, 'Opening a file must not start an export'
                 summary = server.controller.snapshot()['analysisSummary']
                 assert summary['demo'] and summary['mode'] == 'local'
                 assert sum(summary['sentiment'].values()) == 1724

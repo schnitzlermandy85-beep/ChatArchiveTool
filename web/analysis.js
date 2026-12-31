@@ -29,6 +29,7 @@ function invalidateAnalysisPreview() {
   refreshAnalysisReadiness();
 }
 function invalidateAnalysisArchive() {
+  if (analysis.sourcePath && analysis.sourcePath !== archiveSource()) renderSelfRole('analysis', '');
   analysis.inspection = null;
   analysis.sourcePath = '';
   $('analysis-loaded').hidden = true;
@@ -37,7 +38,7 @@ function invalidateAnalysisArchive() {
   invalidateAnalysisPreview();
 }
 function analysisReady() {
-  return !!analysis.inspection && analysis.sourcePath === archiveSource() && !!$('analysis-self').value;
+  return !!analysis.inspection && analysis.sourcePath === archiveSource() && (analysis.inspection.groupArchive || !!$('analysis-self').value);
 }
 function refreshAnalysisReadiness() {
   const busy = workspaceBusy();
@@ -49,13 +50,16 @@ function refreshAnalysisReadiness() {
       '#analysis-form input,#analysis-form select,#analysis-form textarea,#analysis-form button',
     )
     .forEach((element) => (element.disabled = busy));
-  $('analysis-self').disabled = busy || !analysis.inspection;
+  const group = !!analysis.inspection?.groupArchive;
+  for (const id of ['analysis-who','analysis-self','analysis-identity-note','analysis-options']) $(id).hidden = group;
+  $('analysis-badge').textContent = group ? '群聊' : '本机档案';
+  $('analysis-self').disabled = busy || !analysis.inspection || group;
   $('analysis-load').disabled = busy || !$('analysis-archive').value.trim();
   $('analysis-prepare').hidden = !!analysis.previewId && analysis.mode === 'ai';
   $('analysis-prepare').disabled = busy || !analysisReady() || $('analysis-prepare').hidden;
   $('analysis-prepare').querySelector('span').textContent = busy
     ? '正在处理…'
-    : analysis.mode === 'ai'
+    : group ? '生成群聊报告' : analysis.mode === 'ai'
       ? '预览 AI 分析内容'
       : '生成关系报告';
   $('analysis-stop').hidden = !state.busy || !!state.localIO || state.operation !== 'analyze';
@@ -67,7 +71,7 @@ function refreshAnalysisReadiness() {
       : '正在准备，请稍候'
     : !analysis.inspection
       ? '读取档案并选择你的身份后即可开始'
-      : !$('analysis-self').value
+      : group ? '本机匿名统计 · 不发送给 AI' : !$('analysis-self').value
         ? '请选择哪位是你'
         : analysis.mode === 'ai'
           ? analysis.previewId
@@ -101,6 +105,14 @@ async function inspectAnalysisArchive(flowId) {
     analysis.inspection = data;
     analysis.sourcePath = source;
     invalidateAnalysisPreview();
+    if (data.groupArchive) {
+      updateAnalysisMode('local');
+      $('analysis-loaded').hidden = false;
+      $('analysis-loaded-title').textContent = Number(data.messageCount).toLocaleString() + ' 条消息 · 群聊档案';
+      $('analysis-loaded-detail').textContent = '统计整份档案的发言分布、时段和明确回复，不生成个人画像。';
+      $('analysis-quality').hidden = true;
+      return true;
+    }
     const participants = data.participants || [];
     $('analysis-self').replaceChildren(new Option('请选择你的身份', ''));
     for (const person of participants)
@@ -155,10 +167,11 @@ async function inspectAnalysisArchive(flowId) {
   } finally {
     analysis.pending = false;
     refreshReadiness();
-    if (analysis.inspection) $('analysis-self').focus();
+    if (analysis.inspection) $(analysis.inspection.groupArchive ? 'analysis-prepare' : 'analysis-self').focus();
   }
 }
 function analysisPayload() {
+  const selfRole = selectedSelfRole('analysis');
   const service =
     analysis.mode === 'ai'
       ? {
@@ -170,7 +183,8 @@ function analysisPayload() {
     ...service,
     mode: analysis.mode,
     archive: archiveSource(),
-    relationship: document.querySelector('input[name="relationship"]:checked').value,
+    relationship: selectedRelationship(),
+    ...(selfRole ? { selfRole } : {}),
     selfId: $('analysis-self').value,
     begin: $('analysis-begin').value,
     end: $('analysis-end').value,
@@ -233,7 +247,10 @@ function showAnalysisPreview(data) {
   const endpoint = normalizeAnalysisEndpoint($('analysis-endpoint').value);
   $('analysis-preview-meta').textContent =
     (preview.relationshipLabel || '关系') +
-    '视角 · 范围内 ' +
+    '视角' +
+    (preview.selfRoleLabel ? ' · 我是' + preview.selfRoleLabel : '') +
+    (preview.otherRoleLabel ? '，对方是' + preview.otherRoleLabel : '') +
+    ' · 范围内 ' +
     Number(count).toLocaleString() +
     ' 条消息 · ' +
     (fullCoverage
@@ -335,8 +352,10 @@ async function prepareAnalysis() {
   analysisError('');
   refreshReadiness();
   try {
-    validateAnalysisSettings();
-    const data = await api('analysis/prepare', analysisPayload());
+    const group = analysis.inspection.groupArchive;
+    if (!group) validateAnalysisSettings();
+    const data = await api('analysis/prepare', group
+      ? {archive:archiveSource(), mode:'local', relationship:'group'} : analysisPayload());
     if (analysis.mode === 'ai') showAnalysisPreview(data);
     else {
       analysis.previewId = data.previewId;
@@ -359,7 +378,9 @@ function renderAnalysisState(data) {
     $('analysis-archive').value = data.analysisArchive;
     $('analysis-begin').value = $('analysis-end').value = '';
     updateAnalysisMode('local');
-    if (data.reportFlow) selectRelationship(data.reportFlow.relationship);
+    const job = data.reportFlow;
+    const restored = job && selectRelationship(job.relationship);
+    setSelfRole('analysis', restored ? job.selfRole : '');
   }
   if (data.analysisArchive && !$('analysis-archive').value.trim())
     $('analysis-archive').value = data.analysisArchive;
@@ -395,7 +416,7 @@ function renderAnalysisState(data) {
       ? data.stage || '正在处理聊天记录'
       : result
         ? '报告包含互动观察、双方沟通画像与聊天图表，可以离线打开。'
-        : '读取双人会话后，选择身份和关系视角即可生成报告。';
+        : '读取私聊后核对身份，已确认的群聊档案可直接生成统计报告。';
   $('analysis-task-progress').hidden = !busy;
   if (data.progress === null || data.progress === undefined) {
     $('analysis-progress').removeAttribute('value');
@@ -416,14 +437,24 @@ function renderAnalysisState(data) {
   $('analysis-report-meta').textContent = result
     ? (summary.demo ? '合成示例 · ' : '最近生成的报告 · ') +
       (summary.relationshipLabel || '关系回顾') +
+      (summary.selfRoleLabel ? ' · 我是' + summary.selfRoleLabel : '') +
       ' · ' +
       (names[summary.mode] || summary.mode || '离线分析') +
       (summary.messageCount ? ' · ' + Number(summary.messageCount).toLocaleString() + ' 条消息' : '')
     : '';
   $('analysis-folder').hidden = !result;
-  const counts = result && summary.sentiment;
+  $('analysis-evidence').hidden = !result || !data.evidenceAvailable;
+  $('analysis-evidence').disabled = workspaceBusy();
+  const group = result && summary.relationship === 'group';
+  if (group) {
+    $('analysis-status-title').textContent = '群聊报告已生成';
+    $('analysis-stage').textContent = '匿名展示成员参与、发言时段和有依据的回复关系。';
+  }
+  $('analysis-open-report').firstChild && ($('analysis-open-report').firstChild.textContent =
+    group ? '打开群聊报告' : '打开关系报告');
+  const counts = result && !group && summary.sentiment;
   $('analysis-art').hidden = !!counts;
-  document.querySelector('.analysis-deliverables').hidden = !!counts;
+  document.querySelector('.analysis-deliverables').hidden = !!counts || !!group || !!analysis.inspection?.groupArchive;
   $('expression-summary').hidden = !counts;
   if (counts) {
     let total = 0;

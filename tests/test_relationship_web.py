@@ -1,6 +1,7 @@
 """Exercise the actual local HTTP analysis workflow and its privacy boundary."""
 import datetime
 import json
+import os
 import pathlib
 import sys
 import threading
@@ -31,6 +32,10 @@ def fixture(root):
 
 
 class RelationshipWebTests(unittest.TestCase):
+    def setUp(self):
+        history_root = self.enterContext(test_directory())
+        self.enterContext(patch.dict(os.environ, {'CHATARCHIVE_DATA_DIR': history_root}))
+
     def wait_done(self, controller):
         deadline = time.monotonic() + 8
         while controller.snapshot()['busy'] and time.monotonic() < deadline:

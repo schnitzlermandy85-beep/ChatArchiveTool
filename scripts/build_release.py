@@ -65,6 +65,7 @@ def main():
         'docs/validation.md', 'docs/images/analysis.png', 'docs/images/report-mobile.png',
         'docs/images/paperbanana.png', 'docs/images/onboarding.gif',
         'docs/images/qq-routes.png', 'docs/images/wechat-identity.png',
+        'docs/images/review-excerpts.png', 'docs/images/group-ready.png',
         'examples/sample-report.html', 'examples/synthetic-chat/README.txt',
         'examples/synthetic-chat/messages.jsonl',
     ):

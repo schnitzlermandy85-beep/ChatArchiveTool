@@ -6,6 +6,8 @@ participant. Theory and dimension keys resolve in psychology_frameworks.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 
 def _role(key: str, label: str, group: str, icon: str, hint: str, *,
           lens: str, question: str, boundary: str, primary: str,
@@ -146,6 +148,114 @@ RELATIONSHIPS = {key: role["label"] for key, role in ROLE_PROFILES.items()}
 RELATIONSHIP_LENSES = {key: role["lens"] for key, role in ROLE_PROFILES.items()}
 
 
+class SelfRole(NamedTuple):
+    """Optional, user-declared context. Never inferred from messages or aliases."""
+    id: str
+    label: str
+    other_label: str
+    hint: str
+    question: str
+    advice: str
+
+    def fields(self) -> dict:
+        return {"selfRole": self.id, "selfRoleLabel": self.label, "otherRoleLabel": self.other_label}
+
+
+# IDs are scoped to their relationship. A classmate may be leading a project
+# without holding authority outside it, and a payer need not be owed money.
+_SELF_ROLES = {
+    "colleague": (
+        SelfRole("manager", "上级", "下属", "任务优先级、资源支持与反馈空间",
+                 "本人提出任务时是否说明优先级、可用支持和协商空间？对方提出的困难得到了怎样的回应？",
+                 "分派任务时说明哪些工作可以延后，并问对方还需要什么支持、什么期限可行。"),
+        SelfRole("report", "下属", "上级", "进度反馈、执行障碍与需要的决定",
+                 "本人汇报进度时是否区分已完成事项、阻碍和待决定的问题？对方明确了哪些取舍？",
+                 "汇报时把当前进度、受阻原因和需要上级决定的一件事分开说清楚。"),
+        SelfRole("peer", "同级", "同级", "平行协作、交接条件与相互依赖",
+                 "双方各自确认了哪些交接条件？有无把一方的建议当成另一方已接受的任务？",
+                 "交换各自负责的事项，核对交接时间和所需材料，等双方确认后再更新安排。"),
+    ),
+    "mentor": (
+        SelfRole("teacher", "教师", "学生", "教学目标、具体反馈与学生提问",
+                 "本人是否解释评阅标准并留出提问机会？对方有无通过复述或修订说明自己的理解？",
+                 "给出一条具体修改示例，再请学生指出最难理解的一步，约定何时反馈。"),
+        SelfRole("student", "学生", "教师", "理解评阅标准、澄清疑问与修订",
+                 "本人如何核对教师的反馈？有没有提出具体困惑、尝试修改并获得进一步回应？",
+                 "选一处批注，说说你打算怎样改，再向教师核实是否符合要求。"),
+        SelfRole("mentor", "导师", "学员", "阶段目标、自主探索与指导节奏",
+                 "本人是否先询问学员想尝试的方案？双方如何协商指导频率和阶段目标？",
+                 "先请学员提出想尝试的方案，再商量需要哪些支持、何时一起回顾。"),
+        SelfRole("mentee", "学员", "导师", "尝试过程、具体求助与后续验证",
+                 "本人有没有说明已做的尝试和需要指导的环节？收到建议后如何选择与验证？",
+                 "向导师说明已尝试的办法和遇到的困难，约定下一次带什么结果来讨论。"),
+    ),
+    "parent_child": (
+        SelfRole("parent", "家长", "子女", "说明关心的缘由并尊重自主选择",
+                 "本人提出建议或限制时是否说明担心的事情？对方的意愿如何影响后续安排？",
+                 "先说清在担心什么，再询问对方希望自己处理哪些部分、需要怎样的帮助。"),
+        SelfRole("child", "子女", "家长", "表达个人意愿、求助方式与边界",
+                 "本人如何表达计划和需要的支持？家长随后有没有回应这些具体偏好？",
+                 "说明一件你想自己决定的事，再和家长商量什么情况下希望他们帮忙。"),
+    ),
+    "client": (
+        SelfRole("client", "客户", "服务方", "说明需求、核对变更与验收标准",
+                 "本人是否明确区分必需项和可选项？对方提出变更后，哪些费用和范围得到确认？",
+                 "把必需项和可选项分别列出，请服务方逐项确认交付内容、费用和验收方式。"),
+        SelfRole("provider", "服务方", "客户", "澄清交付范围、变更成本与反馈",
+                 "本人是否说明了包含和不包含的内容？需求变动后，客户有没有明确确认新方案？",
+                 "接到变更时列出相对原方案新增的工作、费用和时间，请客户确认后再安排。"),
+    ),
+    "classmate": (
+        SelfRole("leader", "组长", "组员", "征集偏好、协调分工和汇总进度",
+                 "本人安排分工前是否询问可用时间和偏好？组员对任务和进度有没有明确答复？",
+                 "先收集组员能投入的时间和想承担的部分，再发出分工草案请大家确认。"),
+        SelfRole("member", "组员", "组长", "确认自己的任务、反馈困难与交稿",
+                 "本人有无确认负责的范围和提交形式？遇到困难时是否说明需要组长协调的事项？",
+                 "向组长复述你要提交的内容、格式和时间，提前指出需要协调的依赖事项。"),
+        SelfRole("peer", "同组成员", "同组成员", "对齐各自进度、互相检查与合稿",
+                 "双方如何商量共同部分和各自负责的内容？合稿前有没有相互核对？",
+                 "约一次互看草稿的时间，提前核对两部分的衔接和重复内容。"),
+    ),
+    "roommate": (
+        SelfRole("payer", "垫付人", "分摊人", "核对垫付项目、分摊依据与确认",
+                 "本人有没有说明代付项目和分摊依据？对方确认了哪些内容，还有哪些疑问？",
+                 "列明共同支出的项目、时段和分摊算法，先请室友核对并提出异议。"),
+        SelfRole("sharer", "分摊人", "垫付人", "核对个人份额、提出疑问和反馈",
+                 "本人对费用明细和个人份额有哪些确认或疑问？垫付人是否作了补充说明？",
+                 "对照共同使用的时段核对自己的份额，对有疑问的项目逐项请室友说明。"),
+        SelfRole("peer", "共同居住者", "共同居住者", "共用空间、轮值和临时调整",
+                 "两人有没有共同商定公共区域的使用规则？临时调整后怎样恢复原安排？",
+                 "选一个共用区域，商量清洁轮值和临时换班的办法，试行后再一起调整。"),
+    ),
+}
+
+
+def selected_self_role(relationship: str, self_role: str) -> SelfRole | None:
+    """Only an empty string opts out. Never silently accept a stale role."""
+    if not isinstance(relationship, str) or relationship not in ROLE_PROFILES:
+        raise ValueError("请选择列表中的关系视角")
+    if isinstance(self_role, str):
+        if self_role == "":
+            return None
+        for choice in _SELF_ROLES.get(relationship, ()):
+            if self_role == choice.id:
+                return choice
+    raise ValueError("请选择当前关系视角下的我方角色，或选择不指定")
+
+
+def validate_self_role(relationship: str, self_role: str) -> str:
+    selected = selected_self_role(relationship, self_role)
+    return selected.id if selected else ""
+
+
 def public_roles() -> list[dict]:
     """Return detached display fields only, suitable for the local config API."""
-    return [{key: role[key] for key in ("id", "label", "group", "hint", "icon")} for role in _ROLES]
+    result = []
+    for role in _ROLES:
+        display = {key: role[key] for key in ("id", "label", "group", "hint", "icon")}
+        display["selfRoles"] = [
+            {"id": item.id, "label": item.label, "otherLabel": item.other_label, "hint": item.hint}
+            for item in _SELF_ROLES.get(role["id"], ())
+        ]
+        result.append(display)
+    return result

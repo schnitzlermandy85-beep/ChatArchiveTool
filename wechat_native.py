@@ -177,7 +177,7 @@ def _has_text(body):
 
 
 def _inspect_texts(root, texts, stop):
-    names, digests = Counter(), []
+    names, digests, distinct = Counter(), [], set()
     count, ambiguous, has_text = 0, False, False
     for path in texts:
         check(stop)
@@ -188,14 +188,17 @@ def _inspect_texts(root, texts, stop):
             count += 1
             if len(names) <= 2:
                 names[name] += 1
-            if not _name_key(name) or _BROKEN_HEADER.search(body):
+            key = _name_key(name)
+            if len(distinct) < 3:
+                distinct.add(key)
+            if not key or _BROKEN_HEADER.search(body):
                 ambiguous = True
             has_text = has_text or _has_text(body)
     reason = ''
     if ambiguous:
         reason = '存在身份不明的发送者或不完整的消息头，请核对原始导出。'
     elif len(names) != 2 or len({_name_key(name) for name in names}) != 2:
-        reason = '需要恰好两个可区分的昵称。群聊、同名或仅一方发言的记录只能浏览。'
+        reason = '需要恰好两个可区分的昵称。同名或仅一方发言的选段只能浏览。'
     elif not has_text:
         reason = '这些记录缺少可分析的文字，请选择包含文字的双人私聊。'
     elif count > 500_000:
@@ -203,7 +206,13 @@ def _inspect_texts(root, texts, stop):
     # Ordered, fixed-width digests bind the choice to the exact text of all
     # batches. Do not publish file paths, message contents or group rosters.
     fingerprint = hashlib.sha256(''.join(digests).encode('ascii')).hexdigest()
+    # Three distinct nicknames could come from separate forwarded conversations.
+    # Require the user to confirm one group, and bind it to this exact selection.
+    group = not ambiguous and len(distinct) >= 3 and count <= 500_000
+    if group:
+        reason = '识别到至少三个昵称，私聊需恰好两个昵称。若来自同一个群聊，可按昵称匿名统计。'
     return {'canConfirm': not reason, 'reason': reason, 'messageCount': count,
+            **({'groupFingerprint': fingerprint} if group else {}),
             'participants': [{'name': name, 'count': n} for name, n in names.items()] if not reason else [],
             'fingerprint': fingerprint if not reason else ''}, digests
 
@@ -271,7 +280,7 @@ def _attachment_index(text_file, standalone, dest, stop):
     return paths, by_name
 
 
-def bundle_native(source, dest, model='', transcribe=False, log=print, stop=None, filters=None, *, confirmed_self=None):
+def bundle_native(source, dest, model='', transcribe=False, log=print, stop=None, filters=None, *, confirmed_self=None, confirmed_group=None):
     stop = stop or threading.Event(); filters = filters or {}; source = Path(source).resolve(); dest = Path(dest).resolve()
     records, attachments, stats, voices = [], [], Counter(), Counter()
     warnings = ['仅包含在微信中选中的消息，不代表全部历史。',
@@ -284,18 +293,29 @@ def bundle_native(source, dest, model='', transcribe=False, log=print, stop=None
         if root.is_relative_to(dest) or (not standalone and dest.is_relative_to(root)):
             raise ValueError('档案保存目录不能位于微信原始导出目录内，请选择另一个保存位置')
         self_name = None
-        if confirmed_self is not None:
+        group = confirmed_group is not None
+        if group or confirmed_self is not None:
             if not is_native(source):
                 raise ValueError('确认昵称时请选择微信原生导出的 TXT、ZIP 或解压目录')
             # Always include all senders, even outside a requested date range.
             preview, digests = _inspect_texts(root, texts, stop)
-            self_name = _verify_confirmation(confirmed_self, preview)
-            warnings[1] = '用户已确认双人私聊和本人昵称，仅依据显示昵称区分双方，未验证微信账号 ID。'
+            if group:
+                # A selected group excerpt can have just two speakers. Reuse
+                # the audited two-name preview only on explicit group consent.
+                digest = preview.get('groupFingerprint') or preview['fingerprint']
+                if (confirmed_self is not None or not digest
+                        or confirmed_group != {'groupChat': True, 'fingerprint': digest}
+                        or confirmed_group['groupChat'] is not True):
+                    raise ValueError('请重新核对微信记录并确认这些消息来自同一个群聊')
+                warnings[1] = '已确认群聊选段。报告按显示昵称匿名统计，同名或改名可能影响人数。'
+            else:
+                self_name = _verify_confirmation(confirmed_self, preview)
+                warnings[1] = '用户已确认双人私聊和本人昵称，仅依据显示昵称区分双方，未验证微信账号 ID。'
         dest.mkdir(parents=True, exist_ok=True)
         for batch_index, text_file in enumerate(texts):
             check(stop)
             raw, parsed, digest = _read_text(text_file, root)
-            if self_name is not None and digests[batch_index] != digest:
+            if (group or self_name is not None) and digests[batch_index] != digest:
                 raise ValueError('微信记录已变化，请重新核对双方昵称')
             # Include batch position: repeated messages and equal TXT batches must not collapse.
             paths, by_name = _attachment_index(text_file, standalone, dest, stop)
@@ -356,12 +376,14 @@ def bundle_native(source, dest, model='', transcribe=False, log=print, stop=None
         confirmed = self_name is not None
         if confirmed and (len({m['sender']['name'] for m in records}) != 2 or not any(m['text'].strip() for m in records)):
             raise ValueError('所选日期范围缺少双方消息或有效文字，请调整日期后再确认')
-        chat = {'name': source.stem, 'type': 'private' if confirmed else 'unknown'}
+        chat = {'name': source.stem, 'type': 'group' if group else 'private' if confirmed else 'unknown'}
         result = save_archive(records, attachments, {'chatInfo': chat},
                               dest, dict(stats), dict(voices), platform='WeChat', exporter='WeChat native merged-forward', log=log)
         result.update(historyCompleteness='selected_messages_only', analysisEligible=confirmed, warnings=warnings,
                       senderResolutionCounts={'resolved' if confirmed else 'unresolved_display_name': len(records)},
                       filter=filters, timestampPrecision='minute')
+        if group:
+            result['isGroup'] = True
         if confirmed:
             result['identitySource'] = 'user_confirmed_display_name'
         write_json(dest / 'manifest.json', result)

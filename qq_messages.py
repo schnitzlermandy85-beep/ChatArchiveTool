@@ -100,11 +100,12 @@ def bundle_messages(source, dest, log=print, stop=None, *, group_chat=False):
     check()
     dest.mkdir(parents=True, exist_ok=True)
     chat = meta['chat']
-    if group_chat:
+    if group_chat or meta.get('isGroup'):
         chat['type'] = 'group'
-    result = save_archive(records, attachments, {'chatInfo': chat}, dest, dict(stats), dict(voices), log=log)
+    result = save_archive(records, attachments, {'chatInfo': chat}, dest, dict(stats), dict(voices),
+                          log=log, group_checked=True)
     result.update(mediaProvided=False, warnings=[_NO_MEDIA], historyCompleteness=meta.get('historyCompleteness', 'unknown'))
-    if chat.get('type') == 'group':
-        result['warnings'].append('已归档群聊。关系分析仅适用于双人会话。')
+    if result['isGroup']:
+        result['warnings'].append('已归档群聊，可使用群聊分析。双人关系分析仅适用于私聊。')
     write_json(dest / 'manifest.json', result)
     return result

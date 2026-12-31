@@ -11,6 +11,12 @@
     <link rel="stylesheet" href="/roles.css" />
     <link rel="stylesheet" href="/export.css" />
     <link rel="stylesheet" href="/flow.css" />
+    <link rel="stylesheet" href="/intake.css" />
+    <link rel="stylesheet" href="/history.css" />
+    <link rel="stylesheet" href="/evidence.css" />
+    <script src="/history.js" defer></script>
+    <script src="/evidence.js" defer></script>
+    <script src="/intake.js" defer></script>
     <script src="/flow.js" defer></script>
     <script src="/export.js" defer></script>
     <script src="/workspace.js" defer></script>
@@ -113,6 +119,10 @@
           <svg><use href="#i-folder" /></svg>
           查看档案
         </button>
+        <button class="nav-item" id="nav-history" aria-haspopup="dialog">
+          <svg><use href="#i-book" /></svg>
+          历史报告
+        </button>
         <button class="nav-item" id="nav-logs">
           <svg><use href="#i-clock" /></svg>
           处理记录
@@ -153,6 +163,9 @@
           <button class="icon-button" id="theme" aria-label="切换深色模式" title="切换深色模式">
             <svg><use href="#i-moon" /></svg>
           </button>
+          <button class="icon-button compact-only" id="mobile-history" title="历史报告" aria-label="历史报告" aria-haspopup="dialog">
+            <svg><use href="#i-book" /></svg>
+          </button>
           <button class="icon-button compact-only" id="mobile-logs" aria-label="处理记录">
             <svg><use href="#i-clock" /></svg>
           </button>
@@ -183,7 +196,7 @@
         <div class="page-heading">
           <div>
             <h1 id="page-title" tabindex="-1">聊天导出</h1>
-            <p class="subtitle" id="page-subtitle">将文字、图片和语音保存为可离线浏览的档案。</p>
+            <p class="subtitle" id="page-subtitle">保存聊天档案，自动生成私聊或群聊报告。</p>
           </div>
           <button type="button" id="try-demo" class="button secondary" hidden>
             <svg><use href="#i-demo" /></svg>
@@ -201,6 +214,12 @@
                 <span id="source-badge" class="sr-only">QQ</span>
                 <button type="button" id="export-guide" class="text-button" aria-haspopup="dialog">怎么导出？</button>
               </div>
+              <button type="button" id="intake-start" class="intake-zone" aria-describedby="intake-state">
+                <svg aria-hidden="true"><use href="#i-folder" /></svg>
+                <span><strong>打开或拖入聊天文件</strong><small>自动识别 QQ、微信 · JSON、JSONL、TXT、ZIP</small></span>
+                <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+              </button>
+              <p id="intake-state" class="field-hint" role="status" hidden></p>
               <div class="platforms" role="group" aria-label="聊天平台">
                 <button type="button" class="platform selected" data-platform="QQ" aria-pressed="true">
                   <span class="platform-icon qq">Q</span>
@@ -234,7 +253,7 @@
                   </li>
                   <li>
                     <strong>回到这里：</strong>
-                    选择刚保存的 ZIP，点击“开始整合”，即可生成可浏览的聊天档案。
+                    保存后点“在聊天档案中打开”，或把 ZIP 拖进本应用。核对会话后即可整合并生成报告。
                   </li>
                 </ol>
                 <div class="help-actions">
@@ -483,20 +502,24 @@
                 </div>
                 <section id="wechat-identity" aria-labelledby="wechat-identity-title" hidden>
                   <div class="field-label">
-                    <h3 id="wechat-identity-title">核对私聊身份 <span>选填</span></h3>
+                    <h3 id="wechat-identity-title">核对微信选段</h3>
                     <button
                       type="button"
                       class="button secondary small"
                       id="wechat-participants"
-                      aria-controls="wechat-identities"
+                      aria-controls="wechat-identities wechat-group-confirm"
                     >
                       读取昵称
                     </button>
                   </div>
                   <p class="field-hint">
-                    要分析微信原生 TXT 或 ZIP，请先读取昵称并确认双人私聊。只保存档案时可跳过，JSON 档案可直接整合。
+                    私聊请选择自己的昵称。群聊请确认来源，按显示昵称统计。仅保存档案时可以跳过。
                   </p>
                   <p id="wechat-review-status" class="field-hint" role="status" aria-live="polite"></p>
+                  <label class="check-row" id="wechat-group-confirm" hidden>
+                    <input type="checkbox" id="wechat-group" autocomplete="off" />
+                    <span>这些消息来自同一个群聊，按群聊处理。</span>
+                  </label>
                   <fieldset id="wechat-identities" hidden>
                     <legend>哪位是你？</legend>
                     <div class="wechat-choices">
@@ -708,6 +731,7 @@
                 <p id="flow-summary"></p>
                 <button type="button" class="button primary full" id="flow-open">打开关系报告 <svg><use href="#i-export" /></svg></button>
                 <div class="flow-links">
+                  <button type="button" class="text-button" id="flow-evidence" aria-haspopup="dialog" hidden>回看依据</button>
                   <button type="button" class="text-button" id="flow-adjust">换个视角</button>
                   <button type="button" class="text-button" id="flow-ai">用 AI 解读</button>
                 </div>
@@ -724,8 +748,8 @@
               </div>
               <p id="result-notes" class="result-notes" hidden></p>
               <div id="after-export-analysis" class="after-export-analysis" hidden>
-                <strong>接着看看你们的关系</strong>
-                <p>选择关系视角，回顾互动与双方的表达形象。</p>
+                <strong>继续分析这份档案</strong>
+                <p>私聊可选择关系视角，群聊可查看匿名参与统计。</p>
                 <button type="button" id="analyze-export" class="button primary full">
                   <svg><use href="#i-chat" /></svg>
                   分析这段聊天
@@ -747,6 +771,7 @@
                 在文件夹中查看
                 <svg><use href="#i-export" /></svg>
               </button>
+              <button type="button" class="text-button" id="flow-history" aria-haspopup="dialog" hidden>历史报告与月度对比</button>
               <button type="button" class="button secondary full" id="flow-next" aria-expanded="false" aria-controls="flow-settings export-footer" hidden>开始下一次导出</button>
               <div id="flow-settings">
                 <fieldset class="flow-choices">
@@ -754,10 +779,18 @@
                   <label><input type="radio" name="flow-mode" value="local" id="flow-local" checked />生成离线报告</label>
                   <label><input type="radio" name="flow-mode" value="archive" id="flow-archive" />仅保存档案</label>
                 </fieldset>
+                <div id="flow-group" hidden><strong>群聊专项报告</strong>
+                  <p>匿名查看发言分布、活跃时段和明确回复，不进行双人关系推断。</p>
+                </div>
                 <div id="flow-lens">
                   <label for="flow-role">关系视角</label>
                   <select id="flow-role" aria-describedby="flow-hint"><option value="friend">朋友</option></select>
                   <p class="field-hint" id="flow-hint"></p>
+                  <div class="self-role-picker" id="flow-self-role-picker" hidden>
+                    <label for="flow-self-role">我的角色 <small>可选</small></label>
+                    <select id="flow-self-role" aria-describedby="flow-self-role-hint" autocomplete="off"></select>
+                    <p id="flow-self-role-hint" role="status"></p>
+                  </div>
                 </div>
                 <p id="flow-note" class="field-hint"></p>
               </div>
@@ -883,6 +916,11 @@
               <label class="check-row"><input type="checkbox" id="shot-auto" checked />保存后自动生成离线报告</label>
               <label class="sr-only" for="shot-role">截图分析的关系视角</label>
               <select id="shot-role"><option value="friend">朋友</option></select>
+              <div class="self-role-picker" id="shot-self-role-picker" hidden>
+                <label for="shot-self-role">我的角色 <small>可选</small></label>
+                <select id="shot-self-role" aria-describedby="shot-self-role-hint" autocomplete="off"></select>
+                <p id="shot-self-role-hint" role="status"></p>
+              </div>
             </section>
             <button type="button" id="shot-export" class="button primary">3. 保存截图档案</button>
             <p id="shot-result" role="status"></p>
@@ -902,7 +940,7 @@
                     选择聊天档案
                   </h2>
                 </div>
-                <span class="source-badge">双人会话</span>
+                <span class="source-badge" id="analysis-badge">本机档案</span>
               </div>
               <label class="label" for="analysis-archive">聊天导出目录或 JSON / JSONL 文件</label>
               <div class="input-action">
@@ -926,13 +964,13 @@
                 </div>
               </div>
               <p id="analysis-quality" class="field-hint" hidden></p>
-              <label class="label" for="analysis-self">哪位是你？</label>
+              <label class="label" id="analysis-who" for="analysis-self">哪位是你？</label>
               <select id="analysis-self" disabled>
                 <option value="">先读取档案，再选择你的身份</option>
               </select>
-              <p class="field-hint">报告使用“我”和“对方”代替原始身份。</p>
+              <p id="analysis-identity-note" class="field-hint">报告使用“我”和“对方”代替原始身份。</p>
             </section>
-            <section class="card save-card">
+            <section class="card save-card" id="analysis-options">
               <div class="card-heading">
                 <div>
                   <h2>
@@ -984,6 +1022,11 @@
                   <span id="analysis-role-icon" class="relationship-icon" aria-hidden="true"></span>
                   <span id="analysis-role-hint"></span>
                 </p>
+                <div class="self-role-picker" id="analysis-self-role-picker" hidden>
+                  <label for="analysis-self-role">我的角色 <small>可选</small></label>
+                  <select id="analysis-self-role" aria-describedby="analysis-self-role-hint" autocomplete="off"></select>
+                  <p id="analysis-self-role-hint" role="status"></p>
+                </div>
               </div>
               <div class="analysis-mode-heading">
                 <span class="label">分析方式</span>
@@ -1186,7 +1229,7 @@
               </div>
               <div class="result-copy">
                 <h3 id="analysis-status-title">等待分析</h3>
-                <p id="analysis-stage" role="status">读取双人会话后，选择身份和关系视角即可生成报告。</p>
+                <p id="analysis-stage" role="status">读取私聊后核对身份，已确认的群聊档案可直接生成统计报告。</p>
               </div>
               <div id="analysis-task-progress" class="task-progress" hidden>
                 <div>
@@ -1217,6 +1260,9 @@
               <button type="button" id="analysis-open-report" class="button primary full" disabled>
                 打开关系报告
                 <svg><use href="#i-export" /></svg>
+              </button>
+              <button type="button" id="analysis-evidence" class="button secondary full" aria-haspopup="dialog" hidden>
+                <svg><use href="#i-chat" /></svg> 回看分析依据
               </button>
               <button type="button" id="analysis-folder" class="button plain full" hidden>
                 在文件夹中查看
@@ -1378,7 +1424,10 @@
               <h3>已有导出文件</h3>
               <p>
                 选择“整合已有导出”，可导入 chat_full_parsed.json 及媒体文件夹，或兼容的聊天 ZIP /
-                TXT。官方手机到电脑传输不会生成这些文件。
+                TXT。也可直接拖入聊天文件。官方手机到电脑传输不会生成这些文件。
+              </p>
+              <p>
+                微信选段只覆盖已选消息。私聊需核对自己的昵称。多人选段需确认来自同一个群聊，群里只有两人发言也可勾选群聊。不同会话请分开导入。
               </p>
               <h3>Windows 微信</h3>
               <p>Windows 保留 wechat-chat-export 直接导出：保持微信登录，安装组件后填写准确好友或群名。</p>
@@ -1478,10 +1527,11 @@
                 </li>
                 <li>
                   已有文件可选“整合已有导出”。QQ 可仅导入 QCE 消息，或附上同一批导出的媒体 ZIP。微信可选聊天
-                  ZIP、聊天记录.txt 或 chat_full_parsed.json 及其所在文件夹。微信原生文件需核对两位昵称、选定本人并确认私聊后才能分析。
+                  ZIP、聊天记录.txt 或 chat_full_parsed.json 及其所在文件夹。微信私聊请核对本人，群聊请确认选段来自同一个群。
                 </li>
                 <li>档案保存后可另存 TXT 方便阅读，或另存 CSV 用表格软件查看。两者都包含原文和昵称，不会复制附件。</li>
-                <li>“关系分析”可重新读取已经保存的档案，不必每次连接 QQ 或微信。</li>
+                <li>“关系分析”可重新读取已保存的私聊和群聊档案，无需再次连接。双人报告的“回看依据”只在本次任务有效。</li>
+                <li>在“历史报告”中选择另一份报告，逐月查看消息量与私聊的情感表达。缺少的月份不补零。清空索引会保留原报告。</li>
               </ol>
               <p>
                 Mac 默认数据位于当前用户的“资源库 → Application Support → ChatArchiveTool”，导出放在其 exports

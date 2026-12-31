@@ -5,7 +5,7 @@ import json
 from typing import NamedTuple
 
 from psychology_frameworks import build_psychology_prompt
-from relationship_roles import ROLE_PROFILES
+from relationship_roles import ROLE_PROFILES, selected_self_role
 
 
 class OutputLimits(NamedTuple):
@@ -72,6 +72,9 @@ def analysis_system(custom_prompt, partial=False, synthesis=False, framework_pro
         sections.append(build_psychology_prompt(framework_profile))
         role = ROLE_PROFILES[framework_profile["relationship"]]
         sections.append(role["question"])
+        direction = selected_self_role(role["id"], framework_profile.get("selfRole", ""))
+        if direction:
+            sections.append(direction.question + "区分双方实际说过的话与角色期待。若给出建议，优先写本人可采取的具体行动。")
         if role["group"] in ("工作", "学习", "生活"):
             sections.append("限于双方明确谈及的事务。亲近和表露等维度缺少相关语境时直接略过，不把礼貌、配合或私下联系解读为恋爱意图。")
         sections.append(_FRAMEWORK_FIELDS)

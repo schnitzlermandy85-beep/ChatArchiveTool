@@ -21,7 +21,7 @@ from analysis_response import cited_ids as _cited_ids, parse_completion, validat
 from local_analysis import date_range as _date_range, interaction_statistics as _statistics, local_analysis
 from psychology_frameworks import get_framework_profile
 from psychology_references import get_references
-from relationship_roles import RELATIONSHIPS, RELATIONSHIP_LENSES
+from relationship_roles import RELATIONSHIPS, RELATIONSHIP_LENSES, selected_self_role
 from sentiment import analyze_sentiment
 
 try:
@@ -34,8 +34,8 @@ except ImportError:
 TZ = dt.timezone(dt.timedelta(hours=8))
 
 
-def _framework_profile(relationship):
-    profile = get_framework_profile(relationship)
+def _framework_profile(relationship, self_role=""):
+    profile = get_framework_profile(relationship, self_role)
     theories = [profile["primaryTheory"], *profile["auxiliaryTheories"]]
     profile["references"] = get_references(item["id"] for item in theories)
     return profile
@@ -313,8 +313,8 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
     options = options or {}
     if not isinstance(options, dict):
         raise ValueError("分析选项格式不正确")
-    if not isinstance(relationship, str) or relationship not in RELATIONSHIPS:
-        raise ValueError("请选择列表中的关系视角")
+    direction = selected_self_role(relationship, options.get("selfRole", ""))
+    role_fields = direction.fields() if direction else {}
     source, records, original_people, quality = _load_archive(path, stop)
     if quality["historyCompleteness"] == "screenshots_only" and quality["invalidTimes"]:
         raise ValueError("截图档案有未知时间，请先核对并补充完整时间后再分析；仍可打开档案浏览。")
@@ -337,7 +337,7 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
     self_id = options.get("selfId")
     if self_id is None:
         selves = [person["id"] for person in original_people if person["isSelf"]]
-        if require_identity and len(selves) != 1:
+        if (require_identity or direction) and len(selves) != 1:
             raise IdentityRequired(original_people)
         self_id = selves[0] if len(selves) == 1 else original_people[0]["id"]
     self_id = str(self_id)
@@ -373,7 +373,7 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
     quality["identityFromNames"] = any(person["identityFromName"] for person in original_people)
     quality["rangeExcluded"] = total_valid - len(records)
     quality["validAnalyzedMessages"] = len(records)
-    framework_profile = _framework_profile(relationship)
+    framework_profile = _framework_profile(relationship, direction.id if direction else "")
     sample = [_public_message(message) for message in records if message["text"]]
     # The desktop offline mode never creates prompts or serializes a second
     # copy of every transcript into provider requests.
@@ -382,7 +382,7 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
                     "validMessageCount": len(records), "validTextMessageCount": len(sample),
                     "sentMessageCount": 0, "omittedTextMessages": len(sample),
                     "batchCount": 0, "mediaOnlyMessageCount": len(records) - len(sample)}
-        preview = {"relationship": relationship, "relationshipLabel": RELATIONSHIPS[relationship],
+        preview = {"relationship": relationship, "relationshipLabel": RELATIONSHIPS[relationship], **role_fields,
                    "participants": people, "stats": stats, "sample": sample, "quality": dict(quality),
                    "coverage": coverage, "redaction": {"enabled": True, "counts": dict(redaction_counts)},
                    "limits": {"sentMessages": 0, "sentChars": 0}, "planningError": None, "canUseAI": False}
@@ -396,7 +396,7 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
                          "priorityDimensions": framework_profile["priorityDimensions"],
                          "dimensions": [{key: item[key] for key in ("id", "name")} for item in framework_profile["dimensionDefinitions"]],
                          "references": [{key: item[key] for key in ("id", "theoryId", "title")} for item in framework_profile["references"]]}
-    payload_base = {"relationship": relationship, "relationshipLabel": RELATIONSHIPS[relationship],
+    payload_base = {"relationship": relationship, "relationshipLabel": RELATIONSHIPS[relationship], **role_fields,
                "focus": RELATIONSHIP_LENSES[relationship], "participants": people,
                "psychologyFramework": framework_context,
                "statistics": compact_stats, "coverageMode": "full",
@@ -415,7 +415,7 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
     intermediate_system = _analysis_system(custom_prompt, partial=True, synthesis=True, framework_profile=framework_profile)
     synthesis_template = {**payload_base, "phase": "synthesis", "coverage": "{{本次合并结果实际覆盖的消息数与批次范围}}",
                           "results": "{{所有经校验的下级结果，按时间连续分组；每项包含coverageMessageCount、firstBatch、lastBatch、report}}"}
-    preview = {"relationship": relationship, "relationshipLabel": RELATIONSHIPS[relationship],
+    preview = {"relationship": relationship, "relationshipLabel": RELATIONSHIPS[relationship], **role_fields,
                "participants": people, "stats": stats, "sample": sample, "quality": dict(quality),
                "payloadText": batches[0]["payloadText"] if len(batches) == 1 else _json({"coverage": coverage, "batchRequests": len(batches)}),
                "systemPrompt": batches[0]["systemPrompt"] if batches else _analysis_system(custom_prompt, partial=True, framework_profile=framework_profile),
@@ -703,11 +703,15 @@ def analyze_prepared(prepared, api_config=None, log=print, stop=None):
     # The preparation preview intentionally has all outgoing texts. A report
     # must not silently become another copy of the entire private conversation.
     report_preview = {key: preview[key] for key in ("relationship", "relationshipLabel", "redaction", "limits", "coverage", "planningError")}
+    direction = selected_self_role(preview["relationship"], preview.get("selfRole", ""))
+    if direction:
+        report_preview.update(direction.fields())
     report = {"schemaVersion": 2, "sentiment": {k: v for k, v in sentiment.items() if k != "evidenceIds"}, "relationship": preview["relationship"], "relationshipLabel": preview["relationshipLabel"],
               "mode": mode, "generatedAt": dt.datetime.now(TZ).isoformat(), "participants": preview["participants"],
               "analysisRequirements": preview.get("customPrompt", ""),
               "frameworkProfile": prepared.get("_frameworkProfile", preview.get("frameworkProfile")),
               "stats": preview["stats"], "quality": preview["quality"], "preview": report_preview, "coverage": coverage,
-              **local, "evidence": evidence, "aiStatus": status, "limitations": limitations}
+              **local, "evidence": evidence, "aiStatus": status, "limitations": limitations,
+              **(direction.fields() if direction else {})}
     log("关系分析完成")
     return report

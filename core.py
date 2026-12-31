@@ -170,7 +170,7 @@ class Transcriber:
   return ''.join(s.text for s in segments).strip()
 
 def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,cache_seed=None,*,group_chat=False):
- from analysis_input import IdentityCheck,chat_metadata,group_signal,normalize_sender
+ from analysis_input import IdentityCheck,chat_metadata,group_signal,normalize_sender,reply_target
  if media_zip is None or not str(media_zip).strip():
   from qq_messages import bundle_messages
   return bundle_messages(source,dest,log,stop,group_chat=group_chat)
@@ -238,16 +238,22 @@ def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,ca
     body.append(item);attachments.append({'messageId':str(m['id']),**item})
    elif typ in ('face','emoji','marketface','sticker'):
     body.append({'type':'qqemoji','text':str(d.get('text') or d.get('name') or '['+str(d.get('id') or d.get('faceIndex') or d.get('faceId') or typ)+']'),'data':d});stats['qqemoji']+=1
-   elif typ=='reply':body.append({'type':'reply','text':str(d.get('text') or d.get('content') or '[引用回复]'),'data':d})
-  if not parts and not body:body=[{'type':'text','text':str(content.get('text',''))}];parts=[str(content.get('text',''))]
+   elif typ in ('reply','quote'):body.append({'type':'reply','text':'[引用回复]'})
+  target=reply_target(m)
+  if not parts and not body and (target is None or ('elements' not in content and m.get('type')=='text')):
+   text=content.get('text') or ''
+   if isinstance(text,str):body=[{'type':'text','text':text}];parts=[text]
+  if target is not None and not any(item['type']=='reply' for item in body):
+   body.append({'type':'reply','text':'[引用回复]'})
   text=''.join(parts);unicode_emoji=emojis(text);stats['unicodeEmoji']+=len(unicode_emoji)
   sender=normalize_sender(m,chat);system=bool(m.get('system') or m.get('type')=='system')
   check.observe(m,sender,system)
-  normalized.append({'id':str(m['id']),'timestamp':m.get('timestamp'),'time':m.get('time'),'sender':sender,'system':system,'text':text,'voiceText':'\n'.join(voice_text),'analysisText':'\n'.join([t for t in [text,*voice_text] if t]),'emoji':unicode_emoji,'parts':body,'original':m})
+  normalized.append({'id':str(m['id']),'timestamp':m.get('timestamp'),'time':m.get('time'),'sender':sender,'system':system,'text':text,'voiceText':'\n'.join(voice_text),'analysisText':'\n'.join([t for t in [text,*voice_text] if t]),'emoji':unicode_emoji,'parts':body,'original':m,**(target or {})})
   if i%100==0 or i==len(msgs)-1:log(f'处理消息 {i+1}/{len(msgs)}，语音：'+str(dict(voice_states)))
- return save_archive(normalized,attachments,{'chatInfo':{**(meta.get('chatInfo') or {}),**chat}},dest,dict(stats),dict(voice_states),log=log)
+ return save_archive(normalized,attachments,{'chatInfo':{**(meta.get('chatInfo') or {}),**chat}},dest,dict(stats),dict(voice_states),log=log,group_checked=True)
 
-def save_archive(normalized,attachments,meta,dest,stats,voice_states,platform='QQ',exporter='QQChatExporter',log=print):
+def save_archive(normalized,attachments,meta,dest,stats,voice_states,platform='QQ',exporter='QQChatExporter',log=print,*,group_checked=False):
+ from analysis_input import group_signal
  dest=pathlib.Path(dest);msgs=normalized
  chat=meta.get('chatInfo') or {}
  if chat.get('selfConflict') is True:
@@ -257,14 +263,16 @@ def save_archive(normalized,attachments,meta,dest,stats,voice_states,platform='Q
   for m in normalized:f.write(json.dumps(m,ensure_ascii=False)+'\n')
  write_json(dest/'media-manifest.json',attachments)
  summary={'format':'chatarchive/1','platform':platform,'chat':meta.get('chatInfo',{}),'messageCount':len(msgs),'firstTime':msgs[0].get('time'),'lastTime':msgs[-1].get('time'),'media':stats,'voiceTranscription':dict(voice_states),'historyCompleteness':'unknown','sourceExporter':exporter,'originalMediaNotRecoverable':True}
- if chat.get('type')=='group':summary['analysisEligible']=False
+ is_group=group_signal(meta)
+ if group_checked or is_group:summary['isGroup']=is_group
+ if is_group:summary['analysisEligible']=False
  write_json(dest/'manifest.json',summary)
  with (dest/'analysis.txt').open('w',encoding='utf-8') as f:
   for m in normalized:
    if not m['system'] and m['analysisText']:f.write(f'[{m["time"]}] {m["sender"].get("name","未知")}：{m["analysisText"]}\n')
  data=dest/'data';data.mkdir(exist_ok=True);chunks=[]
  for i in range(0,len(normalized),1000):
-  name=f'messages-{i//1000:05d}.js';chunks.append('data/'+name);view=[{k:v for k,v in m.items() if k!='original'} for m in normalized[i:i+1000]]
+  name=f'messages-{i//1000:05d}.js';chunks.append('data/'+name);view=[{k:v for k,v in m.items() if k not in ('original','replyToId','replyToUid')} for m in normalized[i:i+1000]]
   encoded=json.dumps(view,ensure_ascii=False).replace('<','\\u003c').replace('\u2028','\\u2028').replace('\u2029','\\u2029');(data/name).write_text('window.CHAT.push(...'+encoded+');',encoding='utf-8')
  template=(ROOT/'viewer.html').read_text(encoding='utf-8');template=template.replace('<!--CHUNKS-->',''.join('<script src="'+x+'"></script>' for x in chunks))
  (dest/'index.html').write_text(template,encoding='utf-8');log('完成：'+str(dest/'index.html'));return summary

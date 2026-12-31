@@ -30,6 +30,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
     let testMode: Bool
     let session: URL
     var workspace: ArchiveWindow?
+    private var pendingFiles: [URL] = []
     var process: Process?
     var timer: Timer?
     var status: NSStatusItem?
@@ -84,6 +85,14 @@ final class Launcher: NSObject, NSApplicationDelegate {
         return true
     }
 
+    // Finder and the share extension can deliver an Open Documents event
+    // before applicationDidFinishLaunching, while the Python worker is starting.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !stopping, !testMode, !urls.isEmpty else { return }
+        pendingFiles.append(contentsOf: urls)
+        showWindow()
+    }
+
     private func browserItem() -> NSMenuItem {
         let item = NSMenuItem(title: "在浏览器中打开", action: #selector(showBrowser), keyEquivalent: "")
         item.target = self
@@ -116,6 +125,10 @@ final class Launcher: NSObject, NSApplicationDelegate {
             workspace = pane
         }
         workspace?.show()
+        if !pendingFiles.isEmpty {
+            workspace?.receiveFiles(pendingFiles)
+            pendingFiles.removeAll()
+        }
     }
 
     @objc func pollReady(_ timerEvent: Timer) {

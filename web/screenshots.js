@@ -85,7 +85,8 @@
   try{
    const rows=draft.pages.flatMap(p=>p.rows.map(r=>({image:p.id,text:r.text,sender:r.sender,kind:r.kind,box:r.box,time:r.time?new Date(r.time).toISOString():''})));
    const automatic=e('auto').checked;
-   const options=automatic?{reportFlow:{mode:'local',relationship:e('role').value}}:{};
+   const selfRole=selectedSelfRole('shot');
+   const options=automatic?{reportFlow:{mode:'local',relationship:e('role').value,...(selfRole?{selfRole}:{})}}:{};
    const result=await api('screenshots/export',{...options,generation:draft.generation,order:draft.pages.map(p=>p.id),rows,reviewed:true,output:e('output').value,name:e('name').value,selfName:e('self').value,otherName:e('other').value});
    e('result').textContent=`已保存 ${result.summary.messageCount} 条记录。${result.summary.unknownTimeCount} 条时间未知，${result.summary.unresolvedSenderCount} 条发送者未知。位置：${result.path}`;
    renderState(await api('state'));

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 
-from relationship_roles import ROLE_PROFILES
+from relationship_roles import ROLE_PROFILES, selected_self_role
 
 
 VERSION = "psychology-frameworks/2"
@@ -159,13 +159,15 @@ _RULES = (
 )
 
 
-def get_framework_profile(relationship):
+def get_framework_profile(relationship, self_role=""):
     """Return a detached, JSON-safe profile for one explicit relationship lens."""
     if not isinstance(relationship, str) or relationship not in ROLE_PROFILES:
         raise ValueError("请选择已注册的关系视角")
     selected = ROLE_PROFILES[relationship]
+    direction = selected_self_role(relationship, self_role)
     return {
         "version": VERSION, "relationship": relationship, "relationshipLabel": selected["label"],
+        **(direction.fields() if direction else {}),
         "evidenceQuestion": selected["question"], "roleBoundary": selected["boundary"],
         "primaryTheory": copy.deepcopy(THEORY_REGISTRY[selected["primary"]]),
         "auxiliaryTheories": [copy.deepcopy(THEORY_REGISTRY[theory]) for theory in selected["auxiliary"]],
@@ -191,10 +193,14 @@ def build_psychology_prompt(profile):
     """Build bounded canonical rules; attached source metadata never becomes instructions."""
     if not isinstance(profile, dict) or profile.get("version") != VERSION:
         raise ValueError("心理学框架配置版本或格式无效")
-    canonical = get_framework_profile(profile.get("relationship"))
+    canonical = get_framework_profile(profile.get("relationship"), profile.get("selfRole", ""))
     primary, auxiliaries = canonical["primaryTheory"], canonical["auxiliaryTheories"]
+    identity = "P1、P2 只表示参与者，不标示职级、身份或权力。"
+    if canonical.get("selfRole"):
+        identity = (f"用户指定 P1（本人）为{canonical['selfRoleLabel']}，P2（对方）为{canonical['otherRoleLabel']}。"
+                    "仅作本次讨论背景，不从称呼或语气改派角色，不推定权限、义务或同意。")
     lines = [f"【心理学观察框架｜{canonical['relationshipLabel']}】",
-             "所选关系仅是观察视角，不能据此分类真实关系或预设性别、家庭角色与独占。P1、P2 只表示参与者，不标示职级、身份或权力。理论是解释问题的工具，不是聊天诊断或测量。",
+             "所选关系仅是观察视角，不能据此分类真实关系或预设性别、家庭角色与独占。" + identity + "理论是解释问题的工具，不是聊天诊断或测量。",
              "主辅框架是产品的观察顺序，不表示理论对某类关系独占适用或最优。",
              "主框架：" + primary["name"] + "。" + primary["application"],
              "辅助框架：" + "；".join(theory["name"] + "：" + theory["application"] for theory in auxiliaries),

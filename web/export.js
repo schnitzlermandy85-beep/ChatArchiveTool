@@ -54,13 +54,13 @@ function setupExportRoutes(config) {
         config.qceInstallSupported ? '准备本机组件，扫码登录后选择好友或群聊。可只导出消息。' :
           '需已有本机 QCE 服务。如果手边有导出文件，直接选下方入口。', 'direct', 'connect');
       add('qq-file', 'folder', '我有 QQ 导出文件', '选择 QCE 的 JSON、JSONL、分块 ZIP 或文件夹。媒体包可选。', 'import', 'source');
-      $('route-note').textContent = '选择入口后再确认连接。群聊可归档，关系分析仅支持双人私聊。';
+      $('route-note').textContent = '选择入口后再确认连接。私聊按所选关系分析，群聊会生成匿名参与和回复报告。';
     } else {
       add('wechat-file', 'folder', '导入微信记录并分析',
-        '使用聊天 ZIP、TXT 或兼容 JSON。原生双人记录可在导入前核对昵称与身份。', 'import', 'source');
+        '使用聊天 ZIP、TXT 或兼容 JSON。私聊核对本人，群聊确认来源。', 'import', 'source');
       if (mac && config.wechatShareBundled)
         add('wechat-share', 'export', '从 Mac 微信转发选中的消息',
-          '启用分享入口。若微信提供聊天 ZIP，保存后回到这里选择文件。', 'import', 'enable-wechat-share');
+          '启用分享入口。若微信提供聊天 ZIP，保存后可直接在本应用打开。', 'import', 'enable-wechat-share');
       if (mac)
         add('wechat-transfer', 'chat', '把手机记录传到电脑微信',
           '查看微信自带的传输步骤。记录留在电脑微信里，不能从这里直接读取。', 'direct', 'wechat-official-title');

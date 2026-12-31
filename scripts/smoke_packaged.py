@@ -63,7 +63,9 @@ def main():
             assert api('onboarding/finish', {})['ok'] and api('config')['onboardingSeen']
             for script in ('app.js', 'workspace.js', 'analysis.js', 'screenshots.js', 'style.css',
                            'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css',
-                         'flow.js', 'flow.css', 'roles.js', 'roles.css'):
+                         'flow.js', 'flow.css', 'roles.js', 'roles.css',
+                         'intake.js', 'intake.css', 'evidence.js', 'evidence.css',
+                         'history.js', 'history.css'):
                 with urllib.request.urlopen(url + script, timeout=5) as response:
                     assert response.status == 200 and len(response.read()) > 100
             assert config['output'] == str(root / 'data/exports')
@@ -136,12 +138,15 @@ def main():
                 assert 'id="method-svg"' in content and 'paperbanana-method.txt' in content
                 assert 'function readMethodPNG' in content and 'report-illustrated.html' in content
                 assert sum(state['analysisSummary']['sentiment'].values()) == 1724
+            assert state['evidenceAvailable']
+            assert api('analysis/evidence', {'id':state['evidenceId']})['groups']
             # Exercise native import inside the frozen executable, including dynamic imports.
             import zipfile
             native = root / '微信合成测试.zip'
             with zipfile.ZipFile(native, 'w') as archive:
                 archive.writestr('聊天记录.txt', '·测试甲\n2026年10月8日 10:00\n测试文字\n\n·测试乙\n2026年10月8日 10:01\n[图片] test.png\n')
                 archive.writestr('media/test.png', b'synthetic-image')
+            assert api('intake/inspect', {'path':str(native)})['kind'] == 'wechat-native'
             api('start', {'platform': 'WeChat', 'mode': 'import', 'source': str(native),
                           'output': str(root / 'native-result'), 'transcribe': False})
             deadline = time.monotonic() + 20
@@ -180,7 +185,7 @@ def main():
                 for i, name in enumerate(('小甲', '小乙'), 1)
             ]}), encoding='utf-8')
             api('start', {'platform': 'QQ', 'mode': 'import', 'source': str(qq),
-                          'reportFlow': {'mode': 'local', 'relationship': 'mentor'},
+                          'reportFlow': {'mode': 'local', 'relationship': 'mentor', 'selfRole': 'teacher', 'includeGroups': True},
                           'output': str(root / 'qq-result'), 'transcribe': False})
             deadline = time.monotonic() + 20
             while (state := api('state'))['busy']:
@@ -196,7 +201,27 @@ def main():
                 time.sleep(.1)
             assert state['reportFlow']['phase'] == 'complete' and state['analysisResult'], state
             assert state['analysisSummary']['relationshipLabel'] == '师生'
-            print('PASS: WeChat automatic report, TXT/CSV, QQ message-only archive and identity resumption')
+            assert state['analysisSummary']['selfRoleLabel'] == '教师'
+            group = json.loads(qq.read_text(encoding='utf-8'))
+            group['chatInfo'] = {'chatType': 2}
+            group['messages'][1]['content']['elements'].append({
+                'type':'reply', 'data':{'referencedMessageId':1, 'senderUid':'1'}})
+            qq.write_text(json.dumps(group), encoding='utf-8')
+            api('start', {'platform':'QQ','mode':'import','source':str(qq),
+                          'reportFlow':{'mode':'local','relationship':'friend','includeGroups':True},
+                          'output':str(root/'group-result'),'transcribe':False})
+            deadline = time.monotonic() + 20
+            while (state := api('state'))['busy']:
+                if time.monotonic() > deadline: raise RuntimeError('Group report timed out')
+                time.sleep(.1)
+            assert state['analysisResult'] and not state['evidenceAvailable'], state
+            assert state['analysisSummary']['replyCount'] == 1, state
+            entries = api('history')['entries']
+            group_id = next(item['id'] for item in entries if item['label'] == '群聊')
+            private_id = next(item['id'] for item in entries if '教师' in item['label'])
+            compared = api('history/compare', {'id':group_id,'otherId':private_id})
+            assert len(compared['series']) == 2 and compared['series'][0]['monthly'][0]['messageCount'] == 2
+            print('PASS: WeChat automatic report, TXT/CSV, QQ identity resumption, self roles, local evidence, groups and history')
             api('shutdown', {})
             assert process.wait(timeout=10) == 0
             print('PASS: packaged startup, assets, platform config, synthetic chat analysis, report, native WeChat ZIP import, shutdown')

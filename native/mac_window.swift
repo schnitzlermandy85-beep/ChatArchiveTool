@@ -29,6 +29,18 @@ struct WindowRoutes {
 
     func destination(_ url: URL) -> Destination {
         if isWorkspace(url) { return .window }
+        // Compare the literal address: no other origin, path components,
+        // percent escapes, queries or fragments can enter the handoff.
+        let prefix = home.absoluteString + "history/", suffix = "/report.html"
+        let address = url.absoluteString
+        if address.hasPrefix(prefix), address.hasSuffix(suffix) {
+            let id = address.dropFirst(prefix.count).dropLast(suffix.count)
+            if (1...100).contains(id.utf8.count),
+               id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) {
+                return .browser(home.appendingFragment("open-history-" + id))
+            }
+            return .blocked
+        }
         // The default browser has a separate cookie jar. Bootstrap the usual
         // HttpOnly session on / before navigating to the authenticated file.
         // Never put a token, local path or arbitrary redirect in an external URL.
@@ -48,6 +60,79 @@ struct WindowRoutes {
     }
 }
 
+enum ChatFile {
+    static let extensions: Set<String> = ["zip", "txt", "json", "jsonl"]
+
+    // Only inspect metadata after the user drops or opens the file. No
+    // bookmark, pasteboard polling, database access or automatic export.
+    static func accepts(_ url: URL) -> Bool {
+        guard url.isFileURL, ["", "localhost"].contains(url.host ?? ""),
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil, url.path.hasPrefix("/"),
+              !url.path.hasPrefix("//"), url.path.rangeOfCharacter(from: .controlCharacters) == nil,
+              extensions.contains(url.pathExtension.lowercased()),
+              let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey,
+                                                            .isAliasFileKey, .isReadableKey, .volumeIsLocalKey])
+        else { return false }
+        return info.isRegularFile == true && info.isSymbolicLink != true &&
+               info.isAliasFile != true && info.isReadable == true && info.volumeIsLocal == true
+    }
+    // Retain WebKit drag behavior for text and screenshot inputs. Never
+    // dispatch the same chat file to both the native and HTML drop handlers.
+    @MainActor
+    static func dragged(from board: NSPasteboard) -> [URL]? {
+        guard board.types?.contains(.fileURL) == true,
+              let urls = board.readObjects(forClasses: [NSURL.self],
+                                           options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              urls.contains(where: { ChatFile.extensions.contains($0.pathExtension.lowercased()) })
+        else { return nil }
+        return urls
+    }
+}
+
+@MainActor
+private final class ChatWebView: WKWebView {
+    var receive: (([URL]) -> Void)?
+    private var previousTitle: String?
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let urls = ChatFile.dragged(from: sender.draggingPasteboard) {
+            previousTitle = window?.title
+            window?.title = urls.count == 1 ? "松开以选择聊天文件" : "请一次拖入一个文件"
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if previousTitle != nil { return .copy }
+        return super.draggingUpdated(sender)
+    }
+
+    private func resetTitle() {
+        if let previousTitle = previousTitle { window?.title = previousTitle }
+        previousTitle = nil
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if previousTitle != nil { resetTitle() }
+        else { super.draggingExited(sender) }
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        previousTitle != nil || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        resetTitle()
+        guard let urls = ChatFile.dragged(from: sender.draggingPasteboard) else {
+            return super.performDragOperation(sender)
+        }
+        receive?(urls)
+        return true
+    }
+}
+
 private extension URL {
     func appendingFragment(_ value: String) -> URL {
         // Caller supplies only the validated loopback root and fixed fragments.
@@ -62,6 +147,7 @@ final class ArchiveWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
     let view: WKWebView
     private let openBrowser: (URL) -> Void
     private var needsReload = false
+    private var pendingInput = false
 
     init(routes: WindowRoutes, openBrowser: @escaping (URL) -> Void) {
         self.routes = routes
@@ -69,7 +155,11 @@ final class ArchiveWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        view = WKWebView(frame: .zero, configuration: configuration)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.chatArchiveDesktop = true;", injectionTime: .atDocumentStart,
+            forMainFrameOnly: true))
+        let browser = ChatWebView(frame: .zero, configuration: configuration)
+        view = browser
         let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1200, height: 800)
         let width = min(screen.width - 24, 1280)
         let height = min(screen.height - 64, 860)
@@ -86,7 +176,68 @@ final class ArchiveWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsMagnification = true
+        browser.registerForDraggedTypes([.fileURL])
+        browser.receive = { [weak self] urls in self?.receiveFiles(urls) }
         view.load(URLRequest(url: routes.home))
+    }
+
+    func receiveFiles(_ urls: [URL]) {
+        guard !pendingInput else { inputAlert("请先处理上一个文件，再选择新文件。"); return }
+        guard urls.count == 1, let url = urls.first, ChatFile.accepts(url) else {
+            inputAlert("请一次选择一个可读取的本机 ZIP、TXT、JSON 或 JSONL 文件。")
+            return
+        }
+        pendingInput = true
+        deliver(url, attempts: 100)
+    }
+
+    private func deliver(_ url: URL, attempts: Int) {
+        // Finder can open a document before the worker and onboarding have
+        // finished initializing. Only retry until the handler is installed.
+        guard attempts > 0 else {
+            pendingInput = false
+            inputAlert("导入页尚未就绪。请在窗口加载后重新拖入文件。")
+            return
+        }
+        func later() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                self?.deliver(url, attempts: attempts - 1)
+            }
+        }
+        guard !view.isLoading, routes.isWorkspace(view.url) else { later(); return }
+        // The path is a structured argument, never JS source, a URL, or a log.
+        let script = """
+            if (typeof window.receiveChatFile !== 'function') return 'pending';
+            await window.receiveChatFile(path);
+            return 'handled';
+            """
+        view.callAsyncJavaScript(script, arguments: ["path": url.path], in: nil, in: .page) { [weak self] result in
+            guard let self = self else { return }
+            if case .success(let value) = result, value as? String == "pending" {
+                later()
+                return
+            }
+            self.pendingInput = false
+            if case .failure = result { self.inputAlert("无法选择这个文件，请在导入页手动选择。") }
+        }
+    }
+
+    private func inputAlert(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "未选择聊天文件"
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        alert.beginSheetModal(for: window)
+    }
+
+    @objc private func chooseChatFile() {
+        let panel = NSOpenPanel()
+        panel.title = "打开聊天文件"
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = ChatFile.extensions.compactMap { UTType(filenameExtension: $0) }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            if response == .OK { self?.receiveFiles(panel.urls) }
+        }
     }
 
     func show() {
@@ -198,6 +349,8 @@ final class ArchiveWindow: NSObject, WKNavigationDelegate, WKUIDelegate {
         app.addItem(withTitle: "隐藏聊天档案", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(quit)
+        let files = submenu("文件")
+        files.addItem(withTitle: "打开聊天文件…", action: #selector(chooseChatFile), keyEquivalent: "o").target = self
         let edit = submenu("编辑")
         // Use the responder chain so WebKit retains native IME and editing behavior.
         for (title, selector, key) in [("撤销", "undo:", "z"), ("重做", "redo:", "Z"),

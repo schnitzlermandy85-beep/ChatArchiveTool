@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from psychology_frameworks import get_framework_profile
 from psychology_references import get_references
+from relationship_roles import selected_self_role
 
 
 def _fields(names: str) -> dict:
@@ -66,6 +67,14 @@ def _project(value, schema):
 
 def public_report(data: dict) -> dict:
     result = _project(data, _REPORT)
+    # Direction labels from a saved or imported report may contain arbitrary
+    # text. Only reconstruct them for a registered relationship/role pair.
+    try:
+        direction = selected_self_role(result.get("relationship"), data.get("selfRole", ""))
+    except ValueError:
+        direction = None
+    if direction:
+        result.update(direction.fields())
     if not result.get("coverage") and isinstance(data.get("preview"), dict):
         coverage = data["preview"].get("coverage")
         if isinstance(coverage, dict):
@@ -73,7 +82,7 @@ def public_report(data: dict) -> dict:
     if data.get("frameworkProfile"):
         # Links must only come from our curated registry.
         try:
-            profile = get_framework_profile(result.get("relationship"))
+            profile = get_framework_profile(result.get("relationship"), result.get("selfRole", ""))
         except ValueError:
             pass
         else:

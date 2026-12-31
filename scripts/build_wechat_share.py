@@ -19,7 +19,7 @@ def build(app, version):
     # NSExtensionMain is the entry, not a standalone application main().
     main = work / 'main.swift'
     main.write_text('// Entry provided by NSExtensionMain.\n', encoding='utf-8')
-    subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-O',
+    subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-O', '-application-extension',
                     '-module-cache-path', str(work / 'module-cache'),
                     '-target', platform.machine() + '-apple-macosx12.0',
                     str(main), str(ROOT / 'native/wechat_share/ShareViewController.swift'),
