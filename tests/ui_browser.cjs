@@ -1,6 +1,7 @@
 // Optional integration check: PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH can select a local Chromium.
 // Start app.py --no-browser with a temporary CHATARCHIVE_DATA_DIR and pass its loopback URL.
 const assert = require('node:assert/strict');
+const { readFile } = require('node:fs/promises');
 const { chromium } = require('playwright');
 const path = require('node:path');
 const url = new URL(process.argv[2]);
@@ -19,14 +20,87 @@ async function fits(page, name) {
   });
   assert.deepEqual(overflow, [], name + ' overflows: ' + overflow);
 }
+async function downloadFrom(report, selector) {
+  const [download] = await Promise.all([report.waitForEvent('download'), report.click(selector)]);
+  const bytes = await readFile(await download.path());
+  return { name: download.suggestedFilename(), text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+}
+async function checkMethodFigure(report) {
+  const original = '#method-figure svg#method-svg';
+  const dialog = '#method-dialog[open]';
+  await report.waitForSelector(original);
+  await report.click('#method-tools');
+  await report.waitForSelector(dialog);
+  await save(report, 'paperbanana');
+  const svg = await downloadFrom(report, '#method-download');
+  assert.match(svg.name, /\.svg$/i);
+  assert.ok(await report.evaluate((text) => {
+    const root = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement;
+    return root.localName === 'svg' && root.namespaceURI === 'http://www.w3.org/2000/svg';
+  }, svg.text));
+  const prompt = await downloadFrom(report, '#method-export');
+  assert.equal(prompt.name, 'paperbanana-method.txt');
+  assert.match(prompt.text, /脱敏/);
+  assert.doesNotMatch(prompt.text, /1,?724|合成参与者|\d{4}[-./年]\d{1,2}|(?:file:\/\/|\/(?:Users|home|private|tmp)\/|[A-Za-z]:\\)|messages\.jsonl/i);
+
+  // A PNG extension and MIME type alone must not be enough to apply an image.
+  await report.setInputFiles('#method-import', {
+    name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('not a PNG'),
+  });
+  await report.waitForSelector('#method-error');
+  assert.ok((await report.textContent('#method-error')).trim());
+  assert.ok(await report.isDisabled('#method-apply'));
+  assert.ok(await report.isHidden('#method-custom'));
+  const png = await report.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 840;
+    canvas.height = 360;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#176a5f';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  await report.setInputFiles('#method-import', {
+    name: 'diagram.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+  });
+  await report.waitForSelector('img#method-preview');
+  assert.ok(await report.isHidden('#method-custom'));
+  await report.click('#method-apply');
+  await report.waitForSelector(dialog, { state: 'hidden' });
+  await report.waitForSelector('img#method-custom');
+  assert.ok(await report.isHidden(original));
+  assert.deepEqual(await report.locator('#method-custom').evaluate(async (img) => {
+    await img.decode();
+    return [img.naturalWidth, img.naturalHeight];
+  }), [840, 360]);
+  const illustrated = await downloadFrom(report, '#method-save');
+  assert.equal(illustrated.name, 'report-illustrated.html');
+  assert.ok(!illustrated.text.includes('diagram.png'));
+  const copy = await report.context().newPage();
+  await copy.setContent(illustrated.text);
+  await copy.waitForSelector('#method-custom');
+  assert.ok(await copy.isHidden('#method-original'));
+  assert.equal(await copy.locator('#method-custom').evaluate(img => img.naturalWidth), 840);
+  assert.equal(await copy.locator('#figure-3').textContent(), await report.locator('#figure-3').textContent());
+  await copy.click('#method-tools');
+  await copy.click('#method-reset');
+  await copy.waitForSelector(original);
+  await copy.close();
+  await report.click('#method-tools');
+  await report.click('#method-reset');
+  await report.waitForSelector(dialog, { state: 'hidden' });
+  await report.waitForSelector(original);
+  assert.ok(await report.isHidden('#method-custom'));
+}
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   try {
-    const page = await browser.newPage({
+    const context = await browser.newContext({
       viewport: { width: 1366, height: 900 },
       reducedMotion: 'reduce',
       colorScheme: 'light',
     });
+    const page = await context.newPage();
     page.setDefaultTimeout(5500);
     const errors = [];
     page.on('pageerror', (e) => {
@@ -34,7 +108,8 @@ async function fits(page, name) {
       errors.push(e.message);
     });
     await page.context().route('**/*', (route) => {
-      if (new URL(route.request().url()).origin !== url.origin) {
+      const resource = new URL(route.request().url());
+      if (resource.protocol !== 'data:' && resource.origin !== url.origin) {
         errors.push('Unexpected origin');
         return route.abort();
       }
@@ -60,6 +135,8 @@ async function fits(page, name) {
     const popup = page.waitForEvent('popup');
     await page.click('#analysis-open-report');
     const report = await popup;
+    report.setDefaultTimeout(5500);
+    report.on('pageerror', (e) => errors.push(e.message));
     await report.waitForSelector('#print-report');
     assert.ok((await report.locator('body').innerText()).includes('示例'));
     if (out)
@@ -69,6 +146,7 @@ async function fits(page, name) {
         printBackground: true,
       });
     await save(report, 'paper');
+    await checkMethodFigure(report);
     await page.click('[data-analysis-mode="ai"]');
     await page.fill('#analysis-model', 'mock');
     await page.fill('#analysis-endpoint', 'http://127.0.0.1:8000/v1');
@@ -92,6 +170,12 @@ async function fits(page, name) {
         if (width === 390 || width === 961) await save(page, view + width);
       }
       await fits(report, 'report: ' + width);
+      if (width === 320 || width === 390) {
+        await report.click('#method-tools');
+        await report.click('#method-dialog summary');
+        assert.ok(await report.locator('#method-dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await report.keyboard.press('Escape');
+      }
       if (width === 390) await save(report, 'paper390');
       await page.click(nav + 'export');
       await page.click('[data-platform="WeChat"]');
@@ -111,7 +195,7 @@ async function fits(page, name) {
     await page.waitForSelector('#print-report');
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: local demo, reports, preview consent reset, help, dark mode, eight viewport sizes, no external requests',
+      'PASS: local demo, method SVG, PaperBanana export/import/reset, preview consent reset, help, dark mode, eight viewport sizes, no external requests',
     );
   } finally {
     await browser.close();

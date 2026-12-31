@@ -21,6 +21,7 @@
 | `report_public.py` | HTML 和 JSON 共用的嵌套字段白名单与文献注册表 |
 | `relationship_report.py` · `report_figures.py` · `report_monthly.py` | 中文论文排版、聚合图表、日历、跨月分组 |
 | `web/report.css` · `web/report.js` | 写入报告的屏幕和打印样式、键盘读图与打印控件 |
+| `report_method.py` · `web/report_method.js` · `web/report_png.js` | 按分析路径生成 SVG 和 PaperBanana 说明，在浏览器本地校验、导入插图和另存报告，不调用外部服务 |
 | `viewer.html` | 归档聊天的离线浏览模板 |
 | `tests/`、`run_tests.py` | 合成数据回归测试和前端交互检查 |
 | `examples/` | 合成双人会话与本地示例报告 |

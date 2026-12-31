@@ -128,6 +128,8 @@ def main():
             with urllib.request.urlopen(request, timeout=5) as response:
                 content = response.read().decode('utf-8')
                 assert 'figure-4' in content and '逐月情感表达' in content and '@page' in content
+                assert 'id="method-svg"' in content and 'paperbanana-method.txt' in content
+                assert 'function readMethodPNG' in content and 'report-illustrated.html' in content
                 assert sum(state['analysisSummary']['sentiment'].values()) == 1724
             # Exercise native import inside the frozen executable, including dynamic imports.
             import zipfile

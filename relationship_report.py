@@ -12,6 +12,7 @@ import math
 from pathlib import Path
 from typing import Any
 from report_figures import circadian_chart, sentiment_chart
+from report_method import method_dialog, method_figure
 from report_monthly import monthly_figure
 from report_public import public_report
 
@@ -313,6 +314,7 @@ def _render(data: dict) -> str:
     status = data.get("aiStatus") or {}
     ai_success = status.get("state") == "succeeded" and data.get("mode") == "ai"
     failed = status.get("state") == "failed"
+    route = "fallback" if failed else "ai" if ai_success else "local"
     quality = data.get("quality") or {}
     date_range = stats.get("dateRange") or {}
     start, end = _date(date_range.get("start")), _date(date_range.get("end"))
@@ -358,6 +360,7 @@ def _render(data: dict) -> str:
         parts.append('<p class="analysis-state">本地分析依据档案中可观察的文字和互动行为。</p>')
     keywords = "、文字情感线索" if sentiment else ""
     parts.append(f'<p class="keywords"><strong>关键词：</strong>{_e(relation)}、聊天互动、时间分布{keywords}、交流形象</p></section>')
+    parts.append(method_figure(route))
     parts.append('<div class="paper-body"><section class="section" id="methods"><h2>1　数据与分析方法</h2>')
     parts.append(f'<p>以{_e(relation)}为观察视角，共纳入 {_number(stats.get("messageCount"))} 条有效消息，'
                  f'分布在 {_number(stats.get("activeDays"))} 天。双方以别名表示。时间统一为 UTC+08:00，'
@@ -469,8 +472,10 @@ def _render(data: dict) -> str:
         parts.append('</ol></section>')
     parts.append('<footer class="footer"><span>ChatArchiveTool　·　双人会话分析报告</span>'
                  '<a class="no-print" href="#paper">返回页首 ↑</a></footer></article>')
-    js_path = Path(__file__).parent / "web" / "report.js"
-    script = js_path.read_text(encoding="utf-8") if js_path.exists() else "document.getElementById('print-report').addEventListener('click',function(){window.print();});"
+    parts.append(method_dialog(route))
+    web = Path(__file__).parent / "web"
+    script = "\n".join((web / name).read_text(encoding="utf-8")
+                       for name in ("report.js", "report_png.js", "report_method.js"))
     parts.append('<script>' + script.replace("</script", "<\\/script") + '</script></body></html>')
     return "".join(parts)
 

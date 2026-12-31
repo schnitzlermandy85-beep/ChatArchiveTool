@@ -10,7 +10,7 @@
 
 ## 先试一份示例
 
-v0.2.0 工作区右上角的 **体验示例分析** 会直接处理 1,724 条程序合成的双人消息。它不需要账号、API 密钥或聊天文件。打开 **关系报告** 后可展开图表明细，选择 **打印 / 保存 PDF** 输出 A4 版。也可以下载并在浏览器中打开 [自包含示例报告](examples/sample-report.html)。
+v0.2.1 工作区右上角的 **体验示例分析** 会直接处理 1,724 条程序合成的双人消息。它不需要账号、API 密钥或聊天文件。打开 **关系报告** 后可展开图表明细，选择 **打印 / 保存 PDF** 输出 A4 版。也可以下载并在浏览器中打开 [自包含示例报告](examples/sample-report.html)。
 
 ![合成对话的离线分析结果](docs/images/analysis.png)
 
@@ -176,6 +176,16 @@ AI 接口支持能按要求返回 JSON 文本的 **Chat Completions 兼容服务
 | 双方行为对照表 | 谁开启会话，记录中的回应间隔如何分布？ |
 
 普通报告保存到档案目录下的 `relationship-reports/时间-随机标识/`。内置示例写入应用数据目录的 `exports/synthetic-chat/`，可从报告面板直接打开保存位置。
+
+### 方法图与 PaperBanana
+
+打开新版 HTML 报告，在摘要下方选择 **方法图工具 · PaperBanana**。默认的四步流程图根据本地分析、AI 解读或失败回退自动切换，支持离线下载 SVG。
+
+1. 若想重绘，展开“核对说明与生成命令”。下载 `paperbanana-method.txt`，把它放到另行安装的 [PaperBanana 作者版](https://github.com/dwzhu-pku/PaperBanana/blob/main/skill/SKILL.md) 根目录，按作者说明配置后运行复制的命令。外部工具可能下载参考集并调用收费模型。
+2. 这里只导出预设方法描述。不要将整个 HTML、JSON、聊天文件或分析密钥交给制图工具。
+3. 在同一窗口选择生成的横向 PNG。核对中文、箭头和实际分析路径后确认。插图会标明来源类型，可恢复原图。点击“另存 HTML”或“打印 / 保存 PDF”保留结果，源报告与统计图不会被改写。
+
+[查看工具截图](docs/images/paperbanana.png) · [制图规范与数据边界](docs/design.md)
 
 - `report.html`：可离线打开，浏览器打印时可保存为 PDF。
 - `report-data.json`：结构化统计与分析结果。

@@ -22,3 +22,11 @@ X 原帖的直接访问受限。以上做法依据作者文章、原帖存档与
 图形由项目根据输入数据绘制。导出的 HTML 内嵌样式与脚本，打开时无需下载字体或图表库。屏幕可用方向键查看日历。A4 打印将日历转换为平面，避免柱体遮挡。短版的双方画像并排放置，窄屏改为依次阅读。较长的模型文字允许跨栏分页。
 
 [查看合成报告源码](../examples/sample-report.html) · [手机宽度预览](images/report-mobile.png) · [验证步骤](validation.md)
+
+## 方法插图与统计图分别处理
+
+方法图参考 PaperBanana 作者仓库的[流程图风格指南](https://github.com/dwzhu-pku/PaperBanana/blob/a167e5bbca68b48d3d4778917e49b676d86b04ef/style_guides/neurips2025_diagram_style_guide.md)和[统计图指南](https://github.com/dwzhu-pku/PaperBanana/blob/a167e5bbca68b48d3d4778917e49b676d86b04ef/style_guides/neurips2025_plot_style_guide.md)。以浅色分区、实线箭头和短标签表达步骤，窄屏改用有序列表。第三步区分本地处理、AI 解读、失败回退。默认方法图由项目在本机生成。统计图保留原始汇总和明细，不交由图像模型绘制。
+
+可选重绘遵循[官方 Skill 输入格式](https://github.com/dwzhu-pku/PaperBanana/blob/a167e5bbca68b48d3d4778917e49b676d86b04ef/skill/SKILL.md)。应用只生成纯文本、图意和命令，用户独立启动外部工具。制图说明只取自三套固定流程，不拼接用户输入、模型描述、统计量或文件路径。默认请求一张候选图，最多一轮审校，一张图仍可能需要多次模型调用。
+
+导入只接收横向静态 PNG，最大 8 MiB，宽高各不超过 8,192 像素，总像素至多 1,600 万，宽高比在 1.2 至 4.5 之间。导入时丢弃附带元数据并重绘，宽度上限为 3,600 像素。像素中仍可能含有个人信息或错误标注，请在确认与分享前检查。另存的 HTML 包含报告正文与插图，不能作为制图说明发送。

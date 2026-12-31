@@ -199,7 +199,7 @@ th[scope="row"] { max-width:9em; white-space:normal }
 @media print {
   @page {
     size:A4;
-    margin:15mm 16mm 16mm;
+    margin:14mm 16mm;
     @bottom-center { content:counter(page) " / " counter(pages); font:9pt sans-serif; color:#506578 }
   }
   body { background:white; font-size:9.5pt; line-height:1.58; print-color-adjust:exact; -webkit-print-color-adjust:exact }
@@ -253,4 +253,83 @@ th[scope="row"] { max-width:9em; white-space:normal }
   .rule-note h2,.rule-note p { font-size:9pt; line-height:1.6 }
   #suggestions h2 { break-after:avoid }
   #suggestions li { break-inside:avoid }
+}
+
+/* Keep the methods key separate from the numbered statistical figures. */
+.method-figure { margin:-6px 0 24px; break-inside:avoid }
+.method-figure figcaption { display:flex; align-items:center; gap:8px; font:14px var(--sans); margin-bottom:6px }
+.method-figure strong { font-weight:650; color:var(--accent); margin-right:auto }
+.method-figure [hidden],#method-dialog [hidden] { display:none!important }
+#method-origin { color:var(--quiet); font-size:12px }
+#method-svg { display:block; width:100%; height:auto }
+.method-compact { display:none }
+#method-custom,#method-preview { display:block; width:100%; object-fit:contain; margin:8px auto }
+#method-custom { max-height:390px }
+#method-preview { max-height:230px }
+.method-link { background:none; color:var(--accent); font-weight:500; padding:6px 4px; font-size:13px }
+.method-link:hover { background:#e4f3ef; text-decoration:underline }
+#method-dialog {
+  width:min(600px,94vw);
+  max-width:none;
+  max-height:90vh;
+  max-height:90dvh;
+  padding:0;
+  color:var(--ink);
+  border:none;
+  border-radius:16px;
+  box-shadow:0 20px 70px #142e3f35;
+  font:14px/1.65 var(--sans);
+  overscroll-behavior:contain;
+}
+#method-dialog::backdrop { background:#122b3b66 }
+#method-dialog header {
+  position:sticky; top:0; display:flex; justify-content:space-between; align-items:center;
+  padding:13px 24px; background:white; border-bottom:1px solid var(--line); z-index:1;
+}
+#method-title { font-size:18px }
+.method-panel { margin:0 24px; padding:17px 0 }
+.method-panel+.method-panel { border-top:1px solid #dce5e9 }
+.method-panel h3 { font-size:15px; margin-bottom:5px }
+.method-panel p,.method-panel label { color:var(--quiet) }
+.method-panel button { margin:10px 10px 0 0 }
+.method-panel button:not(.method-link) { background:var(--accent) }
+.method-panel button:not(.method-link):hover { background:var(--ink) }
+.method-panel button:disabled { opacity:.42; cursor:not-allowed }
+.method-panel summary { cursor:pointer; padding:8px 0 0; font-weight:550; color:var(--accent) }
+.method-panel pre,.method-panel code {
+  background:#f0f5f6; display:block; color:var(--ink); padding:12px;
+  border-radius:6px; white-space:pre-wrap; font:13px/1.6 var(--sans); margin:10px 0;
+}
+.method-panel code { font-family:monospace; user-select:all }
+#method-import { width:100%; display:block; margin:10px 0; color:var(--quiet) }
+#method-import::file-selector-button {
+  padding:9px 14px; border-radius:7px; color:var(--ink); background:#eff5f9;
+  border:1px solid var(--line); cursor:pointer; margin-right:10px;
+}
+#method-error:not(:empty) { padding:8px 0; color:#94351f }
+#method-copy-status { font-size:13px; color:var(--quiet) }
+@media screen and (max-width:650px) {
+  .method-figure figcaption { flex-wrap:wrap; gap:0 5px }
+  #method-svg { display:none }
+  .method-compact { display:grid; list-style:none; margin:0; padding:0; gap:4px; counter-reset:step }
+  .method-compact li {
+    background:#eff5f9; display:flex; gap:10px; align-items:center; padding:10px;
+    border-radius:6px; font:13px/1.5 var(--sans); color:var(--quiet); counter-increment:step;
+  }
+  .method-compact li:before { content:counter(step,decimal-leading-zero); font-size:12px }
+  .method-compact b { color:var(--ink); margin-right:auto }
+  .method-compact li:nth-child(3) { background:#e5f4ef; color:#116b62 }
+  .method-panel { margin:0 16px }
+  #method-dialog header { padding:6px 16px }
+  .method-panel summary { padding:12px 0 }
+}
+@media print {
+  .method-figure { margin:0 0 2mm }
+  .method-figure:has(#method-origin[hidden]) figcaption { display:none }
+  .method-figure figcaption { margin-bottom:1mm; font-size:8pt }
+  #method-custom { max-height:74mm }
+  #figure-2 .figure-row svg { max-height:36mm }
+  #figure-2 .figure-row .axis-label { font-size:14px }
+  .abstract { padding:2mm 5mm; margin-bottom:2mm }
+  .calendar-year { margin-bottom:0 }
 }
