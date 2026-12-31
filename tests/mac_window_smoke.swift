@@ -43,13 +43,13 @@ struct WindowSmoke {
             }
         }
 
-        func waitForButton(_ id: String) {
+        func waitForElement(_ selector: String) {
             var ready = false
             var pending = false
-            awaitCondition(id) {
+            awaitCondition(selector) {
                 if !pending && !ready {
                     pending = true
-                    pane.view.evaluateJavaScript("document.querySelector('#\(id):enabled:not([hidden])') !== null") { result, _ in
+                    pane.view.evaluateJavaScript("!!document.querySelector('\(selector)')?.getClientRects().length") { result, _ in
                         ready = result as? Bool == true
                         pending = false
                     }
@@ -59,10 +59,16 @@ struct WindowSmoke {
         }
 
         awaitCondition("initial load") { pane.view.title?.contains("ChatArchive") == true && !pane.view.isLoading }
-        waitForButton("try-demo")
+        precondition(pane.view.url == home)
+        waitForElement("dialog#onboarding[open]")
+        for _ in 0..<2 {
+            waitForElement("#onboarding[open] #tour-next:enabled")
+            pane.view.evaluateJavaScript("document.getElementById('tour-next').click()")
+        }
+        waitForElement("#onboarding[open] #tour-demo:enabled")
         let analysis = URL(string: "#analysis", relativeTo: home)!.absoluteURL
-        pane.view.evaluateJavaScript("document.getElementById('try-demo').click()")
-        waitForButton("analysis-open-report")
+        pane.view.evaluateJavaScript("document.getElementById('tour-demo').click()")
+        waitForElement("#analysis-open-report:enabled:not([hidden])")
         awaitCondition("analysis navigation") { pane.view.url == analysis }
         let targets = [
             ("/analysis/report.html", home.absoluteString + "#open-report"),
@@ -81,6 +87,6 @@ struct WindowSmoke {
         pane.view.evaluateJavaScript("location.href = '/api/state'")
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         precondition(pane.view.url == analysis && launched.count == targets.count)
-        print("PASS: macOS WebKit, synthetic offline report, ephemeral session, zoom, browser destinations, restricted navigation")
+        print("PASS: macOS WebKit, first-run onboarding, synthetic offline report, ephemeral session, zoom, browser destinations, restricted navigation")
     }
 }

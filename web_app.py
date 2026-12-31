@@ -1,6 +1,6 @@
 """Local-only application server for the desktop web interface."""
 from __future__ import annotations
-import datetime,hashlib,json,mimetypes,os,pathlib,re,secrets,subprocess,sys,threading,time,urllib.parse,webbrowser
+import datetime,hashlib,json,mimetypes,os,pathlib,re,secrets,subprocess,sys,tempfile,threading,time,urllib.parse,webbrowser
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from socketserver import TCPServer
 from core import ROOT,QCE,QCEError,bundle,Cancelled,safe_child,child_command
@@ -13,7 +13,37 @@ import screenshot_import
 from platform_support import data_root,wechat_supported,require_wechat_support,open_folder,voice_available
 
 DEMO_SOURCE = ROOT / 'examples' / 'synthetic-chat' / 'messages.jsonl'
-WEB_ASSETS = ('style.css', 'app.js', 'analysis.js', 'screenshots.js', 'workspace.js')
+WEB_ASSETS = ('style.css', 'app.js', 'analysis.js', 'screenshots.js', 'workspace.js',
+              'onboarding.js', 'onboarding.css')
+ONBOARDING_FILE = 'onboarding.local.json'
+# Version the tour separately from app releases. No session or user data is persisted.
+ONBOARDING_MARKER = b'{"completedVersion":1}\n'
+
+
+def onboarding_seen():
+    try:
+        marker = data_root(ROOT) / ONBOARDING_FILE
+        if not marker.is_file():
+            return False
+        with marker.open('rb') as stream:
+            return stream.read(len(ONBOARDING_MARKER) + 1) == ONBOARDING_MARKER
+    except OSError:
+        return False
+
+
+def finish_onboarding():
+    root = data_root(ROOT)
+    root.mkdir(parents=True, exist_ok=True)
+    # Keep the temporary file on the same volume and close it before replacing on Windows.
+    tmp = tempfile.NamedTemporaryFile(dir=root, prefix='.onboarding-', delete=False)
+    try:
+        with tmp:
+            tmp.write(ONBOARDING_MARKER)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, root / ONBOARDING_FILE)
+    finally:
+        pathlib.Path(tmp.name).unlink(missing_ok=True)
 
 
 def model_path():
@@ -316,7 +346,7 @@ def make_server(controller=None,port=0):
     f=ROOT/'web'/path[1:];self.send(200,f.read_bytes(),'text/css; charset=utf-8' if path.endswith('css') else 'text/javascript; charset=utf-8')
    elif path=='/api/state' and self.authenticated():self.send(200,controller.snapshot())
    elif path=='/api/diagnostics' and self.authenticated():self.send(200,desktop_exporters.diagnostics())
-   elif path=='/api/config' and self.authenticated():self.send(200,{'demoArchive':str(DEMO_SOURCE) if DEMO_SOURCE.is_file() else '', 'screenshotAvailable':screenshot_import.capability(),'output':str(data_root(ROOT)/'exports'),**desktop_exporters.status(),**native_share.share_status(),'wechatSupported':wechat_supported(),'voiceAvailable':voice_available(),'model':model_path(),'address':'http://127.0.0.1:40653','tokenDetected':bool(controller.token),'wechatReady':controller.state['wechatReady']})
+   elif path=='/api/config' and self.authenticated():self.send(200,{'onboardingSeen':onboarding_seen(),'demoArchive':str(DEMO_SOURCE) if DEMO_SOURCE.is_file() else '', 'screenshotAvailable':screenshot_import.capability(),'output':str(data_root(ROOT)/'exports'),**desktop_exporters.status(),**native_share.share_status(),'wechatSupported':wechat_supported(),'voiceAvailable':voice_available(),'model':model_path(),'address':'http://127.0.0.1:40653','tokenDetected':bool(controller.token),'wechatReady':controller.state['wechatReady']})
    elif path.startswith('/archive/') or path.startswith('/analysis/'):
     cookie=self.headers.get('Cookie','')
     analysis_route=path.startswith('/analysis/')
@@ -361,6 +391,11 @@ def make_server(controller=None,port=0):
      finally:
       with controller.lock:controller.state['busy']=False
      self.send(200,result);return
+    elif path=='/api/onboarding/finish':
+     if p:raise ValueError('完成引导只需提交空对象')
+     try:finish_onboarding()
+     except OSError:
+      self.send(500,{'error':'未能保存引导状态，请检查应用数据目录的写入权限和可用空间。'});return
     elif path=='/api/connect':controller.connect(p)
     elif path=='/api/start':controller.start(p)
     elif path=='/api/analysis/inspect':self.send(200,controller.inspect_analysis(p));return

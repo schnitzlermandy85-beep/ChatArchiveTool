@@ -20,6 +20,135 @@ async function fits(page, name) {
   });
   assert.deepEqual(overflow, [], name + ' overflows: ' + overflow);
 }
+async function tourStep(page, number) {
+  const dialog = page.locator(`#onboarding[open][data-step="${number}"]`);
+  await dialog.waitFor();
+  assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), 'Tour overflows at step ' + number);
+  await save(page, 'onboarding' + number);
+}
+async function firstVisit(page) {
+  // Isolate only the first config read. The preference write and the reload
+  // both use the real test server, even when rerunning with the same data dir.
+  const configURL = new URL('/api/config', url).href;
+  await page.route('**/api/config', async (route) => {
+    if (route.request().url() !== configURL) return route.fallback();
+    const response = await route.fetch({ maxRedirects: 0 });
+    const config = await response.json();
+    if (config.onboardingSeen === true) {
+      const headers = response.headers();
+      delete headers['content-length']; // Let Playwright recalculate for the changed JSON.
+      return route.fulfill({ response, headers, json: { ...config, onboardingSeen: false } });
+    }
+    return route.fulfill({ response });
+  }, { times: 1 });
+  await page.goto(url.href);
+  assert.ok(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches));
+  await tourStep(page, 1);
+  assert.ok(await page.isHidden('#tour-repeat'));
+  assert.equal(await page.locator('#tour-source').evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+  await page.click('#tour-next');
+  await page.waitForSelector('#onboarding[open][data-step="2"]');
+  await page.click('#tour-back');
+  await page.waitForSelector('#onboarding[open][data-step="1"]');
+  const [finish] = await Promise.all([
+    page.waitForResponse(new URL('/api/onboarding/finish', url).href),
+    page.click('#tour-skip'),
+  ]);
+  assert.equal(finish.request().method(), 'POST');
+  assert.deepEqual(finish.request().postDataJSON(), {});
+  assert.ok(finish.ok());
+  await page.waitForSelector('#onboarding[open]', { state: 'detached' });
+  const [config] = await Promise.all([page.waitForResponse(configURL), page.reload()]);
+  assert.equal((await config.json()).onboardingSeen, true);
+  await page.waitForSelector('#try-demo');
+  // The dialog is initialized only after the first status poll renders.
+  await page.waitForFunction(() => !document.getElementById('app-version').textContent.startsWith('连接中'));
+  assert.equal(await page.locator('#onboarding[open]').count(), 0);
+}
+async function checkTourLayout(page) {
+  const original = page.viewportSize();
+  const draft = 'example-draft.jsonl';
+  await page.fill('#analysis-archive', draft);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.click('#nav-help');
+  await page.click('#tour-replay');
+  const motion = () => page.locator('#tour-source').evaluate(el =>
+    el.getAnimations({ subtree: true }).find(a => a.animationName === 'tour-click')?.playState);
+  assert.equal(await motion(), 'running');
+  await page.locator('#tour-source').evaluate(el => el.getAnimations({ subtree: true }).forEach(a => a.finish()));
+  await page.click('#tour-repeat');
+  assert.equal(await motion(), 'running');
+  for (const step of [1, 2, 3]) {
+    if (step > 1) await page.click('#tour-next');
+    await page.locator('.tour-stage').evaluate(el => el.getAnimations({ subtree: true }).forEach(a => a.finish()));
+    for (const [width, height] of [[320, 568], [390, 844], [400, 420], [660, 370], [812, 375]]) {
+      await page.setViewportSize({ width, height });
+      const layout = await page.locator('#onboarding[open]').evaluate(el => {
+        const stage = el.querySelector('.tour-stage');
+        const mini = el.querySelector('.tour-mini');
+        return {
+          fits: el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().height <= innerHeight,
+          choicesFit: mini.offsetHeight <= stage.offsetHeight,
+        };
+      });
+      assert.ok(layout.fits && layout.choicesFit, 'Tour layout at ' + width + ' × ' + height + ', step ' + step);
+      if (out && (width === 390 || width === 660)) await save(page, 'tour-dark-' + width + '-' + step);
+    }
+    await page.setViewportSize(original);
+    if (step === 2) await page.selectOption('#tour-self', 'other');
+  }
+  page.once('dialog', d => d.dismiss());
+  await page.click('#tour-demo');
+  assert.ok(await page.isVisible('#onboarding[open]'));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#onboarding[open]', { state: 'detached' });
+  assert.equal(await page.inputValue('#analysis-archive'), draft);
+  await page.click('#nav-analysis');
+  page.once('dialog', d => d.dismiss());
+  await page.click('#try-demo');
+  assert.equal(await page.inputValue('#analysis-archive'), draft);
+  await page.fill('#analysis-archive', '');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+}
+async function runDemo(page, action, relationship, label) {
+  // Waiting for a new analysis prevents a previous run's summary from
+  // satisfying the result checks when the same server is used repeatedly.
+  const [prepare, start] = await Promise.all([
+    page.waitForResponse(new URL('/api/analysis/prepare', url).href),
+    page.waitForResponse(new URL('/api/analysis/start', url).href),
+    page.click(action),
+  ]);
+  assert.ok(prepare.ok() && start.ok(), 'Local demo failed to start');
+  const request = prepare.request().postDataJSON();
+  assert.equal(request.relationship, relationship);
+  assert.equal(request.mode, 'local');
+  assert.equal(start.request().postDataJSON().mode, 'local');
+  await page.locator('#analysis-report-meta').filter({ hasText: label }).waitFor();
+  await page.waitForSelector('#expression-summary');
+}
+async function replayTour(page) {
+  await page.click('#nav-help');
+  await page.click('#tour-replay');
+  await page.waitForSelector('#onboarding[open][data-step="1"]');
+  await page.click('#tour-next');
+  await page.waitForSelector('#onboarding[open][data-step="2"]');
+  assert.equal(await page.inputValue('#tour-self'), 'self');
+  await page.selectOption('#tour-self', 'other');
+  const family = 'input[name="tour-relationship"][value="family"]';
+  await page.click('label:has(' + family + ')');
+  assert.ok(await page.isChecked(family));
+  await tourStep(page, 2);
+  await page.click('#tour-next');
+  await tourStep(page, 3);
+  await runDemo(page, '#tour-demo', 'family', '亲人');
+  await page.waitForSelector('#onboarding[open]', { state: 'detached' });
+  assert.equal(await page.inputValue('#analysis-self'), 'demo-other');
+  await page.click('#demo-own');
+  assert.equal(await page.inputValue('#analysis-archive'), '');
+  assert.ok(await page.isDisabled('#analysis-self'));
+  assert.ok(await page.isHidden('#demo-own'));
+  await page.click('label:has(input[name="relationship"][value="friend"])');
+}
 async function downloadFrom(report, selector) {
   const [download] = await Promise.all([report.waitForEvent('download'), report.click(selector)]);
   const bytes = await readFile(await download.path());
@@ -115,16 +244,17 @@ async function checkMethodFigure(report) {
       }
       return route.continue();
     });
-    await page.goto(url.href);
-    await page.waitForSelector('#try-demo');
+    await firstVisit(page);
     await save(page, 'export');
     await page.click('#nav-analysis');
     await save(page, 'analysis');
     await page.click('#theme');
     await save(page, 'dark');
+    await checkTourLayout(page);
     await page.click('#theme');
-    await page.click('#try-demo');
-    await page.waitForSelector('#expression-summary');
+    await replayTour(page);
+    await runDemo(page, '#try-demo', 'friend', '朋友');
+    assert.equal(await page.inputValue('#analysis-self'), 'demo-self');
     await save(page, 'results');
     assert.ok(!(await page.inputValue('#analysis-archive')).includes('/Users/'));
     const passed = await page.locator('.expression-grid strong').allTextContents();
@@ -195,7 +325,7 @@ async function checkMethodFigure(report) {
     await page.waitForSelector('#print-report');
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: local demo, method SVG, PaperBanana export/import/reset, preview consent reset, help, dark mode, eight viewport sizes, no external requests',
+      'PASS: first-run tour, persisted skip and replay, family and friend demos, method SVG, PaperBanana export/import/reset, preview consent reset, help, dark mode, eight viewport sizes, no external requests',
     );
   } finally {
     await browser.close();

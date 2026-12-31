@@ -62,7 +62,7 @@ def main():
         'README.md', 'THIRD_PARTY_NOTICES.md', 'docs/architecture.md',
         'docs/design.md', 'docs/psychology-requirements.txt', 'docs/releases.md',
         'docs/validation.md', 'docs/images/analysis.png', 'docs/images/report-mobile.png',
-        'docs/images/paperbanana.png',
+        'docs/images/paperbanana.png', 'docs/images/onboarding.gif',
         'examples/sample-report.html', 'examples/synthetic-chat/README.txt',
         'examples/synthetic-chat/messages.jsonl',
     ):

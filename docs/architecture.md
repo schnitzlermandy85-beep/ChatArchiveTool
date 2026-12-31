@@ -8,6 +8,7 @@
 | `web_app.py`、`filepicker.py` | 本机 HTTP 服务、任务状态、文件选择、浏览器入口 |
 | `native/mac_launcher.swift` · `native/mac_window.swift` | AppKit 协调进程生命周期，WebKit 负责窗口、菜单、文件选择与受限跳转 |
 | `web/workspace.js` · `web/app.js` | 路由、主题、弹窗及导出工作流 |
+| `web/onboarding.js` · `web/onboarding.css` | 首次启动判断、三步交互练习、离线动画与减少动态效果适配 |
 | `web/analysis.js` · `web/screenshots.js` | 身份确认、AI 预览与同意状态、示例分析及独立的 OCR 草稿 |
 | `core.py` | QQ API、媒体关联、统一档案及本地语音转写 |
 | `wechat_adapter.py`、`wechat_worker.py`、`setup_wechat.py` | 微信适配、Windows 独立读取进程、可选组件安装 |
@@ -56,3 +57,4 @@ flowchart TD
 3. `weekdayHourCounts` 每行对应周一至周日，每列对应北京时间 0 至 23 时。图表校验行列合计与总量。只有单维统计的旧报告无法恢复联合分布，按已有数据呈现。
 4. 情感统计按文字消息计数，规则计数则允许一条消息出现多个特征。两者不可混加。证据 ID 只在内部使用，公开文件不包含消息数组。带有模型解释与补充要求的文件仍需在分享前检查。
 5. 原生视图使用临时网站存储。系统浏览器需先从本地根页面取得会话 Cookie，再由固定片段进入报告或档案。片段不携带密钥、令牌、路径或任意跳转地址。
+6. 教程在首轮配置和任务状态加载后判断是否显示，跳过带片段的导航、已有结果和正在运行的任务。跳过或完成后，应用通过本机认证接口在数据目录原子写入 `onboarding.local.json`，仅记录教程版本。换端口、换窗口或应用小版本升级都无需重学。教程中的选择与实际表单隔离，确认生成示例后才交给 `loadDemo` 按离线流程处理。

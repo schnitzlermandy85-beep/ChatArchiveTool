@@ -6,8 +6,10 @@
     <meta name="archive-token" content="__ARCHIVE_TOKEN__" />
     <title>ChatArchive · 聊天档案</title>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/onboarding.css" />
     <script src="/workspace.js" defer></script>
     <script src="/analysis.js" defer></script>
+    <script src="/onboarding.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/screenshots.js" defer></script>
   </head>
@@ -1096,6 +1098,10 @@
                 在文件夹中查看
                 <svg><use href="#i-folder" /></svg>
               </button>
+              <button type="button" id="demo-own" class="button secondary full" hidden>
+                <svg><use href="#i-folder" /></svg>
+                换成我的档案
+              </button>
             </section>
             <div class="aside-note">
               <svg><use href="#i-lock" /></svg>
@@ -1118,6 +1124,10 @@
               <p class="eyebrow">从这里开始</p>
               <h2>一步一步，把聊天保存下来。</h2>
               <p>导出和本地分析不需要 API。遇到不懂的词，可以在下面搜索；所有步骤都从“点哪里”开始。</p>
+              <button type="button" id="tour-replay" class="button secondary small" aria-haspopup="dialog">
+                <svg><use href="#i-refresh" /></svg>
+                重看新手教程
+              </button>
             </div>
             <label class="label" for="help-search">搜索帮助</label>
             <input id="help-search" type="search" placeholder="例如：密码、QQ、API、保存位置" autocomplete="off" />
@@ -1406,6 +1416,135 @@
         </footer>
       </main>
     </div>
+    <dialog id="onboarding" aria-labelledby="tour-title" aria-describedby="tour-copy" data-step="1">
+      <header class="tour-head">
+        <span class="tour-brand">
+          <span class="brand-icon"><svg aria-hidden="true"><use href="#i-logo" /></svg></span>
+          新手教程
+        </span>
+        <button id="tour-skip" type="button">跳过教程</button>
+      </header>
+
+      <div class="tour-stage">
+        <div class="tour-scene" id="tour-source" aria-hidden="true">
+          <svg class="tour-drawing" viewBox="0 0 440 238">
+            <ellipse cx="220" cy="189" rx="136" ry="12" fill="#578877" opacity=".12" />
+            <g class="tour-folder">
+              <path d="M129 148 119 64q-1-12 11-12h57l17 15h102q10 0 9 12l-8 91H130Z" fill="#287d6c" />
+              <g class="tour-paper">
+                <rect x="147" y="42" width="143" height="119" rx="9" transform="rotate(-8 218 102)" fill="#b6decc" stroke="#7db8a6" />
+                <g transform="rotate(6 225 85)">
+                  <rect x="158" y="30" width="137" height="135" rx="9" fill="#fffefa" stroke="#bad9cd" />
+                  <g class="tour-hello">
+                    <circle cx="180" cy="56" r="8" fill="#f2ac66" />
+                    <path d="M196 47h46a8 8 0 0 1 8 8v2a8 8 0 0 1-8 8h-53l3-5v-8a5 5 0 0 1 4-5Z" fill="#fbe1c1" />
+                    <path d="M201 56h36" stroke="#c67734" stroke-width="3" />
+                  </g>
+                  <g class="tour-answer">
+                    <circle cx="275" cy="82" r="8" fill="#34917e" />
+                    <path d="M213 73h40a7 7 0 0 1 7 7v6l3 5h-50a8 8 0 0 1-8-8v-2a8 8 0 0 1 8-8Z" fill="#cceade" />
+                    <path d="M215 82h34" stroke="#38907b" stroke-width="3" />
+                  </g>
+                </g>
+              </g>
+              <path d="M127 111q-2-11 10-11h173q11 0 9 11l-12 64q-2 12-14 12H147q-12 0-14-12Z" fill="#57af98" stroke="#328d79" />
+              <path d="M134 108h177" opacity=".7" stroke="#9bd6c5" stroke-width="3" />
+            </g>
+            <path class="tour-spark" d="m90 69 4 10 10 4-10 4-4 10-4-10-10-4 10-4Zm246 51 2 6 6 2-6 2-2 6-2-6-6-2 6-2Z" fill="#eaa448" />
+            <g class="tour-file" transform="translate(315 39) rotate(9)">
+              <rect width="53" height="63" rx="8" fill="#fffdf9" stroke="#b2cfc6" />
+              <path d="M13 14h19M13 22h25" stroke="#a6c5bc" stroke-width="3" />
+              <rect x="-6" y="31" rx="5" width="48" height="23" fill="#f5bc75" />
+              <text x="18" y="47" text-anchor="middle" fill="#573915" font-size="13" font-weight="700">JSON</text>
+            </g>
+          </svg>
+          <div class="tour-file-row">
+            <svg><use href="#i-demo" /></svg>
+            <span>示例对话.jsonl</span>
+            <span class="tour-read">
+              <b>读取档案</b>
+              <b class="tour-loaded"><svg><use href="#i-check" /></svg>已读取</b>
+              <svg class="tour-pointer" viewBox="0 0 26 30">
+                <path d="M3 2 24 17l-10 1-5 9Z" stroke="white" fill="#153d37" stroke-width="2.2" />
+              </svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="tour-scene" id="tour-perspective" hidden>
+          <div class="tour-mini">
+            <div class="tour-person">
+              <label for="tour-self">哪位是你？</label>
+              <select id="tour-self">
+                <option value="self">参与者甲</option>
+                <option value="other">参与者乙</option>
+              </select>
+            </div>
+            <fieldset class="tour-options">
+              <legend class="sr-only">为示例选择关系视角</legend>
+              <label><input type="radio" name="tour-relationship" value="friend" checked />
+                <span class="relationship-icon" aria-hidden="true">友</span>朋友</label>
+              <label><input type="radio" name="tour-relationship" value="family" />
+                <span class="relationship-icon family" aria-hidden="true">亲</span>亲人</label>
+              <label><input type="radio" name="tour-relationship" value="partner" />
+                <span class="relationship-icon partner" aria-hidden="true">恋</span>恋人</label>
+              <label><input type="radio" name="tour-relationship" value="best_friend" />
+                <span class="relationship-icon best-friend" aria-hidden="true">密</span>亲密朋友</label>
+            </fieldset>
+          </div>
+        </div>
+
+        <div class="tour-scene" id="tour-report" aria-hidden="true" hidden>
+          <svg class="tour-drawing" viewBox="0 0 440 238">
+            <ellipse cx="220" cy="204" rx="118" ry="10" fill="#49816e" opacity=".12" />
+            <rect class="tour-sheet" x="123" y="26" width="189" height="174" rx="10" fill="#8cc4b2" stroke="#72b8a3" transform="rotate(-9 218 114)" />
+            <rect x="126" y="21" width="189" height="175" rx="10" fill="#fffefa" stroke="#b8d7cb"/>
+            <path d="M145 42h65" stroke="#174f49" stroke-width="7" />
+            <path d="M145 59h144M145 69h108M145 158h145M145 168h114" stroke="#cfdfd9" stroke-width="4" />
+            <circle cx="176" cy="112" r="23" stroke="#f2b36d" stroke-width="13" />
+            <circle class="tour-ring" cx="176" cy="112" r="23" stroke="#328c78" stroke-width="13"
+                    stroke-dasharray="97 145" stroke-linecap="butt" transform="rotate(-90 176 112)"/>
+            <g class="tour-bars" stroke="#459b88" stroke-width="10" stroke-linecap="butt">
+              <path d="M226 139V116"/><path d="M241 139V92"/><path d="M256 139V108"/>
+              <path d="M271 139V84"/><path d="M286 139V99"/>
+            </g>
+            <g class="tour-pdf">
+              <rect x="281" y="34" width="57" height="31" rx="7" fill="#fbd5a5" />
+              <text x="310" y="55" text-anchor="middle" fill="#74420e" font-size="16" font-weight="700">PDF</text>
+            </g>
+            <path class="tour-spark" d="m90 69 4 10 10 4-10 4-4 10-4-10-10-4 10-4Zm252 47 3 8 8 3-8 3-3 8-3-8-8-3 8-3Z" fill="#ecab58" />
+          </svg>
+          <div class="tour-ready"><svg><use href="#i-check" /></svg>报告可保存为 PDF</div>
+        </div>
+      </div>
+
+      <div class="tour-body">
+        <div class="tour-progress">
+          <span id="tour-count">第 1 步，共 3 步</span>
+          <span class="tour-track" aria-hidden="true"><i></i><i></i><i></i></span>
+          <button type="button" id="tour-repeat"><svg aria-hidden="true"><use href="#i-refresh" /></svg>重播动画</button>
+        </div>
+        <div class="tour-content" aria-live="polite" aria-atomic="true">
+          <h2 id="tour-title" tabindex="-1" autofocus>先读入一份双人聊天</h2>
+          <p id="tour-copy"></p>
+        </div>
+        <div class="tour-shortcuts">
+          <button type="button" id="tour-export">还没有文件？去聊天导出</button>
+          <button type="button" id="tour-shots" hidden>从截图开始</button>
+          <span id="tour-tip" hidden></span>
+        </div>
+      </div>
+      <footer class="tour-actions">
+        <button type="button" id="tour-own" class="button secondary">我有档案</button>
+        <button type="button" id="tour-back" class="button secondary" hidden>上一步</button>
+        <button type="button" id="tour-next" class="button primary">
+          下一步 <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+        </button>
+        <button type="button" id="tour-demo" class="button primary" hidden>
+          <svg aria-hidden="true"><use href="#i-demo" /></svg><span>生成示例报告</span>
+        </button>
+      </footer>
+    </dialog>
     <dialog id="logs-dialog">
       <div class="dialog-heading">
         <div>

@@ -1,0 +1,139 @@
+'use strict';
+
+// All fields in the tutorial are separate from the live analysis form. Only the
+// explicit demo action applies the chosen perspective to the synthetic data.
+function setupOnboarding(config) {
+  const dialog = $('onboarding');
+  const scenes = [$('tour-source'), $('tour-perspective'), $('tour-report')];
+  const choices = [...dialog.querySelectorAll('[name="tour-relationship"]')];
+  const liveChoices = [...document.querySelectorAll('input[name="relationship"]')];
+  const hints = {
+    friend: '朋友视角关注互助和共同活动',
+    family: '亲人视角关注照顾和分工',
+    partner: '恋人视角关注回应和沟通修复',
+    best_friend: '亲密朋友视角关注倾诉和支持',
+  };
+  const steps = [
+    ['先读入一份双人聊天', '在「关系分析」里选择档案文件夹或 JSON / JSONL 文件，再点「读取档案」。手边没有文件，也能用示例试试。'],
+    ['确认自己，选个关系视角', '在「哪位是你」里选自己的名字。试着切换上方的身份和关系，示例报告会沿用你的选择。'],
+    ['先在本机生成一份报告', '保持「离线分析」，点击「生成关系报告」。完成后点「打开关系报告」，就能查看互动图表或保存 PDF。'],
+  ];
+  let step = 0;
+  let seen = config.onboardingSeen;
+  let replaying = false;
+  let saving = false;
+  const currentChoice = () => choices.find((item) => item.checked);
+  function updateTip() {
+    if (step === 1) $('tour-tip').textContent = hints[currentChoice().value];
+  }
+  function replayAnimation() {
+    const scene = scenes[step];
+    scene.classList.remove('playing');
+    // Restart this step only. No timer can advance or refocus a later step.
+    void scene.offsetWidth;
+    scene.classList.add('playing');
+  }
+  function showStep(index, focus = true) {
+    step = index;
+    dialog.dataset.step = String(index + 1);
+    scenes.forEach((scene, i) => { scene.hidden = i !== index; });
+    $('tour-count').textContent = '第 ' + (index + 1) + ' 步，共 3 步';
+    $('tour-title').textContent = steps[index][0];
+    $('tour-copy').textContent = steps[index][1];
+    $('tour-back').hidden = $('tour-tip').hidden = index === 0;
+    $('tour-own').hidden = $('tour-export').hidden = index !== 0;
+    $('tour-shots').hidden = index !== 0 || !config.screenshotAvailable;
+    $('tour-next').hidden = index === 2;
+    $('tour-demo').hidden = index !== 2;
+    $('tour-demo').querySelector('span').textContent = demoArchive ? '生成示例报告' : '去关系分析';
+    if (index === 2) {
+      $('tour-tip').textContent = demoArchive
+        ? '使用 1,724 条合成消息，无需登录或 API 密钥'
+        : '当前未找到内置示例，请选择自己的聊天档案';
+    }
+    updateTip();
+    dialog.scrollTop = 0;
+    if (focus) {
+      const target = [$('tour-next'), $('tour-self'), $('tour-demo')][index];
+      target.focus({ preventScroll: true });
+    }
+    replayAnimation();
+  }
+  function open(replay) {
+    if (dialog.open) return;
+    replaying = replay;
+    $('tour-self').value = 'self';
+    const selected = liveChoices.find(item => item.checked)?.value;
+    (choices.find(item => item.value === selected) || choices[0]).checked = true;
+    $('tour-skip').textContent = replay ? '关闭教程' : '跳过教程';
+    showStep(0, false);
+    if (dialog.showModal) dialog.showModal();
+    else dialog.setAttribute('open', '');
+    dialog.scrollTop = 0;
+    replayAnimation();
+  }
+  function finish() {
+    if (dialog.close) dialog.close();
+    else dialog.removeAttribute('open');
+    if (!replaying) $('page-title').focus({ preventScroll: true });
+    if (!seen && !saving) {
+      saving = true;
+      api('onboarding/finish', {}).then(() => { seen = true; })
+        .catch(() => toast('教程已关闭。未能保存进度，下次打开时可能再次显示。'))
+        .finally(() => { saving = false; });
+    }
+  }
+  function chooseArchive() {
+    if (workspaceBusy()) {
+      if (dialog.open) finish();
+      return toast('请稍等，当前任务还在运行。');
+    }
+    if (dialog.open) finish();
+    if ($('analysis-archive').value === exampleLabel) {
+      $('analysis-archive').value = '';
+      invalidateAnalysisArchive();
+      $('demo-own').hidden = true;
+    }
+    showView('analysis');
+    $('analysis-archive').focus({ preventScroll: true });
+    $('analysis-archive').scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
+  }
+  function beginDemo() {
+    if (!demoArchive) return chooseArchive();
+    if (workspaceBusy()) {
+      finish();
+      return toast('当前任务还在运行。完成后可点「体验示例分析」。');
+    }
+    if (!confirmDemoSwitch()) return;
+    const choice = liveChoices.find(item => item.value === currentChoice().value);
+    if (choice) choice.checked = true;
+    finish();
+    loadDemo({ asOther: $('tour-self').value === 'other' });
+  }
+  $('tour-replay').addEventListener('click', () => open(true));
+  $('tour-repeat').addEventListener('click', replayAnimation);
+  $('tour-next').addEventListener('click', () => showStep(Math.min(2, step + 1)));
+  $('tour-back').addEventListener('click', () => showStep(Math.max(0, step - 1)));
+  $('tour-skip').addEventListener('click', finish);
+  $('tour-demo').addEventListener('click', beginDemo);
+  $('tour-own').addEventListener('click', chooseArchive);
+  $('demo-own').addEventListener('click', chooseArchive);
+  for (const button of choices) button.addEventListener('change', updateTip);
+  for (const [id, view] of [['tour-export', 'export'], ['tour-shots', 'screenshots']]) {
+    $(id).addEventListener('click', () => {
+      finish();
+      showView(view);
+      $('page-title').focus({ preventScroll: true });
+    });
+  }
+  dialog.addEventListener('cancel', event => { event.preventDefault(); finish(); });
+  dialog.addEventListener('keydown', event => {
+    if (event.target.type === 'radio' || event.target.tagName === 'SELECT' || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'ArrowRight' && step < 2) showStep(step + 1);
+    if (event.key === 'ArrowLeft' && step > 0) showStep(step - 1);
+  });
+  // Do not intercept a report/archive handoff or interrupt an existing job.
+  if (seen === false && !window.location.hash && !workspaceBusy() && !closing &&
+      !state.result && !state.analysisResult && !document.querySelector('dialog[open]') &&
+      document.activeElement === document.body) open(false);
+}

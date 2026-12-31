@@ -58,7 +58,11 @@ def main():
 
             config = api('config')
             assert Path(config['demoArchive']).is_file()
-            for script in ('app.js', 'workspace.js', 'analysis.js', 'screenshots.js', 'style.css'):
+            assert config['onboardingSeen'] is False
+            assert 'id="onboarding"' in page and 'id="tour-demo"' in page
+            assert api('onboarding/finish', {})['ok'] and api('config')['onboardingSeen']
+            for script in ('app.js', 'workspace.js', 'analysis.js', 'screenshots.js', 'style.css',
+                           'onboarding.js', 'onboarding.css'):
                 with urllib.request.urlopen(url + script, timeout=5) as response:
                     assert response.status == 200 and len(response.read()) > 100
             assert config['output'] == str(root / 'data/exports')

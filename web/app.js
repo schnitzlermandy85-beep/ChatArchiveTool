@@ -579,7 +579,9 @@ $('exit').addEventListener('click', async () => {
   }
 });
 $('analysis-folder').addEventListener('click', () => action('analysis/open-folder'));
-$('try-demo').addEventListener('click', loadDemo);
+$('try-demo').addEventListener('click', () => {
+  if (confirmDemoSwitch()) loadDemo();
+});
 document
   .querySelectorAll('[data-focus]')
   .forEach((button) => button.addEventListener('click', () => addFocus(button.dataset.focus)));
@@ -622,7 +624,8 @@ async function poll() {
     state.wechatReady = config.wechatReady;
     updatePlatform();
     updateMode();
-    poll();
+    await poll();
+    if (typeof setupOnboarding === 'function') setupOnboarding(config);
   } catch (e) {
     toast(e.message);
   }

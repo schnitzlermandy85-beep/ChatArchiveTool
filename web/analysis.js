@@ -392,6 +392,11 @@ function renderAnalysisState(data) {
   }
   $('analysis-open-report').disabled = !result;
   const summary = data.analysisSummary || {};
+  $('demo-own').hidden = !result || !summary.demo || $('analysis-archive').value !== exampleLabel;
+  $('demo-own').disabled = workspaceBusy();
+  if (result && summary.demo) {
+    $('analysis-stage').textContent = '打开示例报告，查看互动图表和沟通建议。也可以将报告打印为 PDF。';
+  }
   $('analysis-report-meta').hidden = !result;
   const names = { local: '离线分析', ai: 'AI 分析', local_fallback: '本地报告（AI 调用失败）' };
   $('analysis-report-meta').textContent = result
@@ -418,8 +423,18 @@ function renderAnalysisState(data) {
   if (analyzing && status === 'error') analysisError(data.stage || '分析未完成，请查看处理记录。');
 }
 
+// Check before either entry point changes the form or closes the tutorial.
+function confirmDemoSwitch() {
+  const source = $('analysis-archive').value.trim();
+  if ((source && source !== exampleLabel) || analysis.mode === 'ai' || analysis.previewId ||
+      $('analysis-begin').value || $('analysis-end').value || $('analysis-key').value) {
+    return confirm('示例将切换到合成档案和离线模式，并清除当前日期、AI 预览和密钥输入。已保存的文件不受影响。继续吗？');
+  }
+  return true;
+}
+
 // Demo data uses the same inspection, redaction and report path as user input.
-async function loadDemo() {
+async function loadDemo({ asOther = false } = {}) {
   if (!demoArchive || workspaceBusy()) return;
   showView('analysis');
   invalidateAnalysisArchive();
@@ -427,7 +442,7 @@ async function loadDemo() {
   $('analysis-archive').value = exampleLabel;
   $('analysis-begin').value = $('analysis-end').value = '';
   if (!(await inspectAnalysisArchive())) return;
-  const self = analysis.inspection.participants.find((person) => person.isSelf);
+  const self = analysis.inspection.participants.find((person) => Boolean(person.isSelf) !== asOther);
   if (self) $('analysis-self').value = self.id;
   $('analysis-loaded-title').textContent = '合成示例 · ' + $('analysis-loaded-title').textContent;
   refreshAnalysisReadiness();
