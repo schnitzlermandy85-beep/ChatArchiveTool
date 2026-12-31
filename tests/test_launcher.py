@@ -24,7 +24,11 @@ class LauncherTests(unittest.TestCase):
         stream.write('visible in log\n');stream.flush()
         self.assertEqual(log.getvalue(),'visible in log\n')
         with test_directory() as root, patch.object(app,'ROOT',pathlib.Path(root)), patch.object(sys,'argv',['app.py','--check']):
-            self.assertEqual(app.main(),1)
+            # Capture this deliberately provoked traceback so CI only annotates
+            # unexpected launcher failures. Check both output paths.
+            with patch.object(sys, 'stderr', io.StringIO()) as diagnostic:
+                self.assertEqual(app.main(), 1)
+                self.assertIn('Missing web/index.html', diagnostic.getvalue())
             text=(pathlib.Path(root)/'logs/startup.log').read_text(encoding='utf-8')
             self.assertIn('Missing web/index.html',text)
             self.assertIn('Extract the entire ZIP',text)

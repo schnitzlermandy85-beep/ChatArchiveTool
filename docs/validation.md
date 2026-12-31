@@ -25,7 +25,9 @@ CHATARCHIVE_SCREENSHOTS=.test-work/screens node tests/ui_browser.cjs "$(cat .tes
 python scripts/smoke_mac_window.py
 ```
 
-Windows 与 Intel Mac 安装包、本机以外的模型服务效果、真实账号端到端导出仍需单独验收。后续变更应继续使用合成数据检查预览和报告，避免将真实聊天、授权信息或路径写入公开示例。
+[GitHub Actions 首轮三平台验证](https://github.com/schnitzlermandy85-beep/ChatArchiveTool/actions/runs/52910500547)在 Windows x64、Apple 芯片 Mac 和 Intel Mac 上都通过了回归、打包和实包测试。两种 Mac 还运行了 WebKit 交互验证。该次为手动构建，跳过正式发布。复核 Windows ZIP 时发现系统换行符会被 macOS 的 `shasum` 当作文件名的一部分，已改成统一输出 LF。
+
+自动化测试没有覆盖所有系统版本、真实云端模型的输出质量或真实账号端到端导出。后续变更应继续使用合成数据检查预览和报告，避免将真实聊天、授权信息或路径写入公开示例。
 
 ## 2026-10-10：Mac 微信改用官方传输指引（v0.1.7，本地待发布）
 

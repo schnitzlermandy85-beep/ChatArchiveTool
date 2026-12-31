@@ -96,7 +96,8 @@ def main():
     else:
         shutil.make_archive(str(archive.with_suffix('')), 'zip', stage.parent, stage.name)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_suffix('.zip.sha256').write_text(f'{digest}  {archive.name}\n', encoding='utf-8')
+    # macOS shasum treats a Windows carriage return as part of the file name.
+    archive.with_suffix('.zip.sha256').write_bytes(f'{digest}  {archive.name}\n'.encode('utf-8'))
     print(f'Release package: {archive}')
 
 
