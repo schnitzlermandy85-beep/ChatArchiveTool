@@ -199,10 +199,10 @@ th[scope="row"] { max-width:9em; white-space:normal }
 @media print {
   @page {
     size:A4;
-    margin:14mm 16mm;
+    margin:12mm 16mm 14mm;
     @bottom-center { content:counter(page) " / " counter(pages); font:9pt sans-serif; color:#506578 }
   }
-  body { background:white; font-size:9.5pt; line-height:1.58; print-color-adjust:exact; -webkit-print-color-adjust:exact }
+  body { background:white; font-size:9.5pt; line-height:1.5; print-color-adjust:exact; -webkit-print-color-adjust:exact }
   .no-print,.calendar-3d { display:none!important }
   .print-only { display:block!important }
   .paper { max-width:none; padding:0; margin:0; box-shadow:none }
@@ -213,17 +213,18 @@ th[scope="row"] { max-width:9em; white-space:normal }
   .kicker,.metadata,.calendar-heading,.calendar-heading strong,.figure h3 { font-size:8.5pt }
   .abstract { padding:3mm 5mm; margin-bottom:3.5mm; font-size:9pt }
   .abstract h2 { font-size:10pt; margin-bottom:1.5mm }
-  .abstract p,.section p { margin:1mm 0 }
+  .abstract p { margin:1mm 0 }
+  .section p { margin:.75mm 0 }
   .paper-body { column-gap:7mm }
   .portrait-pair { gap:7mm; break-inside:avoid }
   #portraits:has(.portrait-pair) { break-inside:avoid }
-  .section,.portrait,.finding { margin-bottom:3mm }
+  .section,.portrait,.finding { margin-bottom:2.5mm }
   .section h2,.references h2 { font-size:11pt; margin-bottom:1mm }
-  .section h3 { font-size:9.5pt; margin:2mm 0 1mm }
+  .section h3 { font-size:9.5pt; margin:1.5mm 0 .75mm }
   .analysis-state,.keywords,.method-detail,.alternative,.descriptor-label,.table-note,.figcaption,.references ol {
     font-size:8.5pt; line-height:1.55;
   }
-  .figure,.table-block { margin:3.5mm 0 }
+  .figure,.table-block { margin:3mm 0 }
   .figure-row { gap:6mm }
   .figure-row h3 { margin-bottom:1.5mm }
   .figcaption,.table-note { margin-top:1.5mm }
@@ -232,12 +233,13 @@ th[scope="row"] { max-width:9em; white-space:normal }
   .calendar-year { margin-bottom:1.5mm }
   .calendar-heading { margin-bottom:0 }
   .heat-legend,.chart-legend { font-size:8pt }
-  .radial-figure svg { max-width:74mm; margin:auto }
+  .radial-figure svg { max-width:72mm; margin:auto }
   table { font-size:8.5pt }
   th,td { padding:1.5mm }
-  .references { margin-top:3mm; padding-top:2mm }
+  .references { break-inside:avoid; margin-top:2.5mm; padding-top:1.5mm }
+  .references ol { columns:2; column-gap:7mm; line-height:1.45 }
   .references a { color:inherit; text-decoration:none }
-  .footer { font-size:7.5pt; margin-top:3mm; padding-top:2mm }
+  .footer { font-size:7.5pt; margin-top:2mm; padding-top:1.5mm }
   p,li { orphans:2; widows:2 }
   h1,h2,h3,.sub-label,.descriptor-label,.calendar-heading { break-after:avoid }
   .figcaption,.table-note,.heat-legend,.footer { break-before:avoid }
@@ -252,7 +254,8 @@ th[scope="row"] { max-width:9em; white-space:normal }
   .rule-note { break-inside:avoid; padding:2.2mm 3mm }
   .rule-note h2,.rule-note p { font-size:9pt; line-height:1.6 }
   #suggestions h2 { break-after:avoid }
-  #suggestions li { break-inside:avoid }
+  #suggestions ol { columns:2; column-gap:10mm; margin-block:1.5mm }
+  #suggestions li { break-inside:avoid; margin:0 0 .8mm; line-height:1.5 }
 }
 
 /* Keep the methods key separate from the numbered statistical figures. */

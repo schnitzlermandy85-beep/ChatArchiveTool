@@ -91,27 +91,29 @@ footer { border-top:1px solid var(--line); padding-top:14px; margin-top:32px; fo
   summary { min-height:44px }
 }
 @media print {
-  @page { size:A4; margin:15mm 16mm; @bottom-center { content:counter(page) " / " counter(pages); font:9pt sans-serif } }
-  body { background:white; font-size:10pt; line-height:1.55; print-color-adjust:exact; -webkit-print-color-adjust:exact }
+  @page { size:A4; margin:12mm 16mm 14mm; @bottom-center { content:counter(page) " / " counter(pages); font:9pt sans-serif } }
+  body { background:white; font-size:10pt; line-height:1.45; print-color-adjust:exact; -webkit-print-color-adjust:exact }
   main { padding:0; margin:0; max-width:none }
   .no-print { display:none!important }
-  header { padding:2mm 0 3mm }
+  header { padding:1mm 0 2mm }
   .meta,header p,dt { font-size:9pt }
-  h1 { margin:2mm 0 1mm; font-size:20pt }
+  h1 { margin:1mm 0; font-size:18pt }
   h2 { font-size:12pt; margin-bottom:1mm }
-  dl { padding:2mm 0 }
+  dl { padding:1.5mm 0 }
   dd { font-size:16pt }
-  section { margin-top:4mm }
-  .share { gap:2mm; font-size:9pt }
+  section { margin-top:3mm }
+  .share { gap:1.5mm; font-size:9pt }
   .share small { font-size:8pt }
-  .pair { gap:6mm; margin:2mm 0; break-inside:avoid }
-  .pair figure { gap:2mm }
-  .radial-figure { max-width:72mm }
-  .quiet,figcaption { font-size:8.5pt; line-height:1.5 }
+  .pair { gap:5mm; margin:1.5mm 0; break-inside:avoid }
+  .pair figure { gap:1mm }
+  .radial-figure { max-width:62mm }
+  .quiet,figcaption { font-size:8.5pt; line-height:1.4 }
   .quiet { margin-top:2mm }
-  .network-page { break-before:page; margin-top:0; padding-top:3mm; border-top:2px solid var(--ink) }
-  .network-page .pair { margin-block:6mm }
+  .network-page { padding-top:2mm; border-top:1px solid var(--line) }
+  .network { max-width:61mm }
+  h2, .network-page > p:first-of-type { break-after:avoid }
+  .quiet,footer { break-before:avoid }
   table { font-size:9pt }
-  td,th { padding:1.5mm 1mm }
-  footer { font-size:8pt; margin-top:4mm; padding-top:2mm }
+  td,th { padding:.75mm 1mm }
+  footer { font-size:8pt; margin-top:2.5mm; padding-top:1.5mm }
 }
