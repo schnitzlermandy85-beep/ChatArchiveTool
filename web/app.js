@@ -48,6 +48,7 @@ function closeMenu() {
 }
 function selectSession(item) {
   selectedSession = item.index;
+  flowUI?.prepareNext();
   $('session-button').querySelector('span').textContent = item.kind + ' · ' + item.name;
   $('session-button').classList.add('has-value');
   closeMenu();
@@ -191,6 +192,7 @@ function refreshReadiness() {
               ? '请按手机与电脑微信的提示传输记录'
               : '在来源设置中安装微信组件';
   refreshAnalysisReadiness();
+  flowUI?.render();
 }
 function renderLogs(logs) {
   if (!logs.length) return;
@@ -420,6 +422,7 @@ async function connectQQ() {
 ['nav-export', 'tab-export'].forEach((id) => $(id).addEventListener('click', () => showView('export')));
 ['nav-analysis', 'tab-analysis'].forEach((id) => $(id).addEventListener('click', () => showView('analysis')));
 $('analyze-export').addEventListener('click', async () => {
+  if (flowUI) return flowUI.review('local');
   if (workspaceBusy() || !state.analysisArchive) return;
   showView('analysis');
   // A new export can legitimately reuse the previous folder.
@@ -557,6 +560,7 @@ document.querySelectorAll('[data-browse]').forEach((button) =>
       if (['source', 'media'].includes(button.dataset.browse) && originPlatform !== platform) return;
       if (data.path) {
         $(button.dataset.browse).value = data.path;
+        flowUI?.prepareNext();
         if (button.dataset.browse === 'source') importFields?.reset();
       }
     } catch (e) {
@@ -575,7 +579,8 @@ $('export-form').addEventListener('submit', async (event) => {
     $('begin').focus();
     return;
   }
-  if (await action('start', payload()) && activeView === 'export' && window.matchMedia?.('(max-width: 800px)').matches)
+  if (flowUI?.requestIdentity()) return;
+  if (await action('start', { ...payload(), ...flowUI?.plan() }) && activeView === 'export' && window.matchMedia?.('(max-width: 800px)').matches)
     $('export-result-column').scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
 });
 $('stop').addEventListener('click', () => action('stop'));
@@ -609,7 +614,9 @@ $('exit').addEventListener('click', async () => {
 });
 $('analysis-folder').addEventListener('click', () => action('analysis/open-folder'));
 $('try-demo').addEventListener('click', () => {
-  if (confirmDemoSwitch()) loadDemo();
+  if (!confirmDemoSwitch()) return;
+  if (activeView === 'export' && flowUI) selectRelationship($('flow-role').value);
+  loadDemo();
 });
 document
   .querySelectorAll('[data-focus]')
@@ -653,6 +660,8 @@ async function poll() {
     state.wechatReady = config.wechatReady;
     updatePlatform();
     updateMode();
+    setupRoles(config);
+    setupReportFlow(config);
     await poll();
     const openExport = setupExportRoutes(config);
     if (typeof setupOnboarding === 'function') setupOnboarding(config, openExport);

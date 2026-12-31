@@ -62,7 +62,8 @@ def main():
             assert 'id="onboarding"' in page and 'id="tour-demo"' in page
             assert api('onboarding/finish', {})['ok'] and api('config')['onboardingSeen']
             for script in ('app.js', 'workspace.js', 'analysis.js', 'screenshots.js', 'style.css',
-                           'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css'):
+                           'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css',
+                         'flow.js', 'flow.css', 'roles.js', 'roles.css'):
                 with urllib.request.urlopen(url + script, timeout=5) as response:
                     assert response.status == 200 and len(response.read()) > 100
             assert config['output'] == str(root / 'data/exports')
@@ -158,6 +159,7 @@ def main():
             preview = api('wechat/participants', {'source': str(native)})
             assert preview['canConfirm'] and preview['messageCount'] == 2
             api('start', {'platform': 'WeChat', 'mode': 'import', 'source': str(native),
+                          'reportFlow': {'mode': 'local', 'relationship': 'colleague'},
                           'confirmedSelf': {'name': '测试甲', 'privateChat': True, 'fingerprint': preview['fingerprint']},
                           'output': str(root / 'native-result'), 'transcribe': False})
             deadline = time.monotonic() + 20
@@ -165,6 +167,8 @@ def main():
                 if time.monotonic() > deadline: raise RuntimeError('Confirmed import timed out')
                 time.sleep(.1)
             assert state['status'] == 'complete' and state['summary']['analysisEligible'], state
+            assert state['reportFlow']['phase'] == 'complete' and state['analysisResult'], state
+            assert state['analysisSummary']['relationshipLabel'] == '同事'
             saved = state['analysisArchive']
             for fmt in ('txt', 'csv'):
                 result = api('archive/save-text', {'archive': saved, 'format': fmt})
@@ -176,6 +180,7 @@ def main():
                 for i, name in enumerate(('小甲', '小乙'), 1)
             ]}), encoding='utf-8')
             api('start', {'platform': 'QQ', 'mode': 'import', 'source': str(qq),
+                          'reportFlow': {'mode': 'local', 'relationship': 'mentor'},
                           'output': str(root / 'qq-result'), 'transcribe': False})
             deadline = time.monotonic() + 20
             while (state := api('state'))['busy']:
@@ -183,7 +188,15 @@ def main():
                 time.sleep(.1)
             assert state['status'] == 'complete' and state['summary']['mediaProvided'] is False, state
             assert len(api('analysis/inspect', {'archive': state['analysisArchive']})['participants']) == 2
-            print('PASS: confirmed WeChat private chat, TXT/CSV copies and QQ message-only archive')
+            assert state['reportFlow']['phase'] == 'identity' and not state['analysisResult'], state
+            api('report-flow/resume', {'id': state['reportFlow']['id'], 'index': 1})
+            deadline = time.monotonic() + 20
+            while (state := api('state'))['busy']:
+                if time.monotonic() > deadline: raise RuntimeError('QQ analysis timed out')
+                time.sleep(.1)
+            assert state['reportFlow']['phase'] == 'complete' and state['analysisResult'], state
+            assert state['analysisSummary']['relationshipLabel'] == '师生'
+            print('PASS: WeChat automatic report, TXT/CSV, QQ message-only archive and identity resumption')
             api('shutdown', {})
             assert process.wait(timeout=10) == 0
             print('PASS: packaged startup, assets, platform config, synthetic chat analysis, report, native WeChat ZIP import, shutdown')

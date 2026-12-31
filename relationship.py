@@ -15,12 +15,13 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
-from analysis_input import archive_limitations, iter_analysis_input
+from analysis_input import archive_limitations, iter_analysis_input, sender_key
 from analysis_prompts import SYSTEM_PROMPT, analysis_system as _analysis_system
 from analysis_response import cited_ids as _cited_ids, parse_completion, validate_ai as _validate_ai
 from local_analysis import date_range as _date_range, interaction_statistics as _statistics, local_analysis
 from psychology_frameworks import get_framework_profile
 from psychology_references import get_references
+from relationship_roles import RELATIONSHIPS, RELATIONSHIP_LENSES
 from sentiment import analyze_sentiment
 
 try:
@@ -31,18 +32,6 @@ except ImportError:
 
 
 TZ = dt.timezone(dt.timedelta(hours=8))
-RELATIONSHIPS = {
-    "friend": "朋友",
-    "family": "亲人",
-    "partner": "恋人",
-    "best_friend": "闺蜜／亲密朋友",
-}
-RELATIONSHIP_LENSES = {
-    "friend": "关注联系节奏、共同活动、倾听与互助，以及双方表达的边界。",
-    "family": "关注日常关怀、事务协调、需求表达、边界及代际沟通。不要假定亲属称谓或角色。",
-    "partner": "关注情感回应、需求表达、共同计划，以及有证据支持的冲突后修复。不要推断忠诚或分手意图。",
-    "best_friend": "关注倾诉与回应、共同记忆、互相支持及边界协商。不预设性别和亲密程度。",
-}
 
 
 def _framework_profile(relationship):
@@ -105,13 +94,8 @@ def _identity(sender):
     status = str(sender.get("resolutionStatus") or "").strip().lower()
     if status and status != "resolved":
         return None
-    for field in ("id", "uid", "userId", "wxid", "uin", "qq"):
-        value = sender.get(field)
-        if value is not None and str(value).strip() and str(value).lower() not in _UNKNOWN:
-            return str(value).strip()
-    name = str(sender.get("name") or sender.get("nickName") or "").strip()
-    if name.lower() not in _UNKNOWN and not name.startswith("未知"):
-        return "name:" + name
+    if key := sender_key(sender):
+        return key
     # An explicit self flag can identify one side; False alone cannot identify
     # another person in a group and is deliberately not used as an identity.
     if sender.get("isSelf") is True:
@@ -185,6 +169,11 @@ def _load_archive(path, stop=None):
     records.sort(key=lambda message: message["when"])
     if not quality["totalMessages"]:
         raise ValueError("消息档案为空")
+    quality["isGroup"] |= bool(input_metadata.get("isGroup"))
+    if input_metadata.get("selfConflict") or sum(person["isSelf"] for person in participants.values()) > 1:
+        quality["selfConflict"] = True
+        for person in participants.values():
+            person["isSelf"] = False
     return source, records, list(participants.values()), quality
 
 
@@ -313,13 +302,20 @@ def _plan_batches(messages, payload_base, custom_prompt, max_chars, framework_pr
     return batches, None
 
 
-def prepare_analysis(path, relationship, options=None):
+class IdentityRequired(ValueError):
+    """A two-party archive is suitable, but a human must select their own side."""
+    def __init__(self, people):
+        super().__init__("请确认哪位是你，确认后直接生成报告。")
+        self.people = people
+
+
+def prepare_analysis(path, relationship, options=None, *, require_identity=False, stop=None):
     options = options or {}
     if not isinstance(options, dict):
         raise ValueError("分析选项格式不正确")
-    if relationship not in RELATIONSHIPS:
-        raise ValueError("请选择朋友、亲人、恋人或闺蜜／亲密朋友")
-    source, records, original_people, quality = _load_archive(path)
+    if not isinstance(relationship, str) or relationship not in RELATIONSHIPS:
+        raise ValueError("请选择列表中的关系视角")
+    source, records, original_people, quality = _load_archive(path, stop)
     if quality["historyCompleteness"] == "screenshots_only" and quality["invalidTimes"]:
         raise ValueError("截图档案有未知时间，请先核对并补充完整时间后再分析；仍可打开档案浏览。")
     if quality["unresolvedSenders"]:
@@ -341,6 +337,8 @@ def prepare_analysis(path, relationship, options=None):
     self_id = options.get("selfId")
     if self_id is None:
         selves = [person["id"] for person in original_people if person["isSelf"]]
+        if require_identity and len(selves) != 1:
+            raise IdentityRequired(original_people)
         self_id = selves[0] if len(selves) == 1 else original_people[0]["id"]
     self_id = str(self_id)
     if self_id not in {person["id"] for person in original_people}:
@@ -366,6 +364,8 @@ def prepare_analysis(path, relationship, options=None):
     people = [{"id": mapping[person["id"]], "name": aliases[person["id"]], "isSelf": person["id"] == self_id,
                "count": sum(message["senderId"] == person["id"] for message in records)} for person in original_people]
     for index, message in enumerate(records):
+        if index % 200 == 0:
+            _cancel(stop)
         message["id"] = f"m{index + 1}"
         message["participantId"] = mapping[message["senderId"]]
         message["text"] = redact(message["text"])

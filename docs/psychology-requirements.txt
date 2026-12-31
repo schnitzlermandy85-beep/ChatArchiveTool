@@ -219,3 +219,22 @@ https://pubmed.ncbi.nlm.nih.gov/9599440/
 https://pubmed.ncbi.nlm.nih.gov/17605532/
 [10] Gottman Institute：冲突互动模式与修复
 https://www.gottman.com/blog/the-four-horsemen-recognizing-criticism-contempt-defensiveness-and-stonewalling-/
+
+七、新版补充（2026-12-31，psychology-frameworks/2）
+
+上面第一至六节原样保留 2026-10-04 的历史需求和旧提示词。当前应用支持 12 种关系视角。
+操作步骤、逐项示例与判断边界见同目录 relationship-roles.md。应用会按选择加载规则，无需粘贴旧提示词。
+
+亲友　朋友、亲人、闺蜜／亲密朋友、亲子
+亲密　恋人、约会／了解中、夫妻
+学习　同学、师生
+工作　同事、客户与服务方
+生活　室友
+
+身份确认用于区分消息发送者。选择视角只指定要核对的问题，不为任一方分配教师、家长、客户或上级等身份。
+12 种视角共用八个观察维度，各有关注顺序、证据问题与推断限制。新增视角沿用已有理论和文献，不能据此宣称这些场景已通过心理测量验证。
+离线分析将匹配词句列为待复核线索。在线 AI 需另行预览并确认发送，解释应交代对话依据、其他可能原因和信息缺口。
+仅分析可用的双人记录。选段、缺失的媒体、线下回应和日期范围都可能改变观察结果。不能用消息数量或情感标记代替对当事人意愿的确认。
+
+当前实现以 relationship_roles.py 的视角定义、psychology_frameworks.py 的维度规则、local_analysis.py 的离线线索、
+analysis_prompts.py 的在线提示词及 psychology_references.py 的参考资料为准。

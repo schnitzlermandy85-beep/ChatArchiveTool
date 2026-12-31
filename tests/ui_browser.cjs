@@ -137,10 +137,14 @@ async function replayTour(page) {
   const family = 'input[name="tour-relationship"][value="family"]';
   await page.click('label:has(' + family + ')');
   assert.ok(await page.isChecked(family));
+  assert.equal(await page.inputValue('#tour-role'), 'family');
+  assert.equal(await page.locator('#tour-role option').count(), 12);
+  await page.selectOption('#tour-role', 'mentor');
   await tourStep(page, 2);
   await page.click('#tour-next');
   await tourStep(page, 3);
-  await runDemo(page, '#tour-demo', 'family', '亲人');
+  await runDemo(page, '#tour-demo', 'mentor', '师生');
+  assert.equal(await page.inputValue('#analysis-role'), 'mentor');
   await page.waitForSelector('#onboarding[open]', { state: 'detached' });
   assert.equal(await page.inputValue('#analysis-self'), 'demo-other');
   await page.click('#demo-own');
@@ -286,6 +290,15 @@ async function checkMethodFigure(report) {
     assert.ok(await page.isDisabled('#analysis-ai-start'));
     await page.check('#analysis-consent');
     assert.ok(await page.isEnabled('#analysis-ai-start'));
+    await page.selectOption('#analysis-role', 'client');
+    assert.ok(await page.isHidden('#analysis-preview'));
+    assert.ok(!(await page.isChecked('#analysis-consent')));
+    await page.click('#analysis-prepare');
+    await page.waitForSelector('#analysis-consent');
+    await page.check('#analysis-consent');
+    await page.selectOption('#analysis-role', 'dating');
+    assert.ok(await page.isHidden('#analysis-preview'));
+    assert.ok(!(await page.isChecked('#analysis-consent')));
     await page.click('[data-focus="change"]');
     assert.ok(await page.isHidden('#analysis-preview'));
     assert.equal(await page.locator('#analysis-payload').textContent(), '');
@@ -325,7 +338,7 @@ async function checkMethodFigure(report) {
     await page.waitForSelector('#print-report');
     assert.deepEqual(errors, []);
     console.log(
-      'PASS: first-run tour, persisted skip and replay, family and friend demos, method SVG, PaperBanana export/import/reset, preview consent reset, help, dark mode, eight viewport sizes, no external requests',
+      'PASS: first-run tour, persisted skip and replay, mentor and friend demos, method SVG, PaperBanana export/import/reset, preview consent reset, help, dark mode, eight viewport sizes, no external requests',
     );
   } finally {
     await browser.close();

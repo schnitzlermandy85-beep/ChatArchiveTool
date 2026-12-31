@@ -90,14 +90,14 @@ function updateAnalysisMode(modeName) {
       : '无需 API。统计联系节奏、回应间隔和正向、负向、混合表达。未标记的消息可能需要更多语境。';
   invalidateAnalysisPreview();
 }
-async function inspectAnalysisArchive() {
+async function inspectAnalysisArchive(flowId) {
   if (workspaceBusy() || !$('analysis-archive').value.trim()) return false;
   const source = archiveSource();
   analysis.pending = true;
   analysisError('');
   refreshReadiness();
   try {
-    const data = await api('analysis/inspect', { archive: source });
+    const data = await api('analysis/inspect', { archive: source, ...(typeof flowId === 'string' ? {flowId} : {}) });
     analysis.inspection = data;
     analysis.sourcePath = source;
     invalidateAnalysisPreview();
@@ -115,7 +115,7 @@ async function inspectAnalysisArchive() {
       Number(data.messageCount || 0).toLocaleString() + ' 条消息 · ' + participants.length + ' 位参与者';
     const range = data.dateRange || {};
     const quality = data.quality || {};
-    if (quality.identitySource === 'user_confirmed_display_name') {
+    if (!quality.selfConflict) {
       const verified = participants.filter(person => person.isSelf === true);
       if (verified.length === 1) $('analysis-self').value = String(verified[0].id);
     }
@@ -351,6 +351,16 @@ async function prepareAnalysis() {
   }
 }
 function renderAnalysisState(data) {
+  // Re-exporting the same source can reuse the path with different contents.
+  if (data.archiveRevision && analysis.revision !== data.archiveRevision) {
+    analysis.revision = data.archiveRevision;
+    $('analysis-custom-prompt').value = '';
+    invalidateAnalysisArchive();
+    $('analysis-archive').value = data.analysisArchive;
+    $('analysis-begin').value = $('analysis-end').value = '';
+    updateAnalysisMode('local');
+    if (data.reportFlow) selectRelationship(data.reportFlow.relationship);
+  }
   if (data.analysisArchive && !$('analysis-archive').value.trim())
     $('analysis-archive').value = data.analysisArchive;
   const analyzing = data.operation === 'analyze';

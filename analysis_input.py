@@ -42,13 +42,110 @@ def _expected_count(manifest):
     return _count(manifest.get("messageCount"), "导出清单消息数量")
 
 
-def _meta(manifest, source, source_format):
-    chat = manifest.get("chat") or manifest.get("chatInfo") or {}
-    if not isinstance(chat, dict):
+_ACCOUNT_FIELDS = (("selfUid", "uid"), ("selfUin", "uin"))
+_UNKNOWN_IDS = {"", "0", "-1", "unknown", "none", "null", "undefined", "未知", "未知发送者", "unknown sender"}
+
+
+def _account(value):
+    """Compare only like-for-like account fields, never nicknames or peer IDs."""
+    if isinstance(value, (str, int)) and not isinstance(value, bool):
+        text = str(value).strip()
+        if text.casefold() not in _UNKNOWN_IDS:
+            return text
+    return None
+
+
+def _group_fields(item, *, message=False):
+    # Message 'type' denotes content. It is not a session type.
+    for key in (("chatType", "chat_type") if message else ("type", "chatType", "chat_type")):
+        kind = str(item.get(key, "")).strip().lower().replace("_", "").replace("-", "").replace(" ", "")
+        if kind in ("group", "groupchat", "chatroom", "2", "群聊", "群组", "群", "聊天室"):
+            return True
+    if any(str(item.get(key, "")).strip().lower() in ("true", "1")
+           for key in ("isGroup", "is_group", "isGroupChat", "group")):
+        return True
+    if any(_account(item.get(key)) for key in ("groupCode", "groupId", "group_id", "chatroomId")):
+        return True
+    addresses = ("peerUid", "peerId", "chat_username", "chatUsername", "talker", "username", "chatId")
+    if not message:
+        addresses += ("id", "uid", "wxid")
+    return any(str(item.get(key, "")).strip().lower().endswith("@chatroom") for key in addresses)
+
+
+def group_signal(raw, *, message=False):
+    return (_group_fields(raw, message=message)
+            or any(isinstance(raw.get(k), dict) and _group_fields(raw[k]) for k in ("peer", "chat", "chatInfo")))
+
+
+def chat_metadata(manifest, *, group_chat=False):
+    """Preserve explicit hints across both QQ export paths and WeChat JSON."""
+    sources = [manifest.get(k) for k in ("chat", "chatInfo") if manifest.get(k) is not None]
+    if not all(isinstance(s, dict) for s in sources):
         raise ValueError("导出清单的会话信息格式无效")
-    # Keep identity hints on the local input boundary; do not expose a complete
-    # manifest containing contact lists, resource URLs or arbitrary payloads.
-    chat = {key: chat[key] for key in ("type", "chatType", "selfUid", "selfUin") if key in chat}
+    sources.append(manifest)
+    sources += [source["peer"] for source in sources if isinstance(source.get("peer"), dict)]
+    chat = {}
+    for source in sources:
+        for key in ("type", "chatType", "chat_type"):
+            if key in source and isinstance(source[key], (int, str)):
+                chat.setdefault("type" if key == "chat_type" else key, source[key])
+        for hint, _ in _ACCOUNT_FIELDS:
+            value = _account(source.get(hint))
+            if value is not None and chat.setdefault(hint, value) != value:
+                chat["selfConflict"] = True
+        if source.get("selfConflict") is True:
+            chat["selfConflict"] = True
+        if group_chat or _group_fields(source):
+            chat["type"] = "group"
+    return chat
+
+
+class IdentityCheck:
+    """Accumulate flags as rows stream past. A group indication cannot be undone."""
+
+    def __init__(self, chat):
+        self.chat = chat
+        self.flags = {}
+
+    def observe(self, raw, sender, system=False):
+        if self.chat.get("type") != "group":
+            if (group_signal(raw, message=True)
+                    or any(str(sender.get(k, "")).lower().endswith("@chatroom") for k in ("uid", "wxid"))):
+                self.chat["type"] = "group"
+        if system:
+            return
+        for hint, _ in _ACCOUNT_FIELDS:
+            value = _account(raw.get(hint))
+            if value is not None and self.chat.setdefault(hint, value) != value:
+                self.chat["selfConflict"] = True
+        if sender.get("selfConflict") is True:
+            self.chat["selfConflict"] = True
+        if len(self.flags) > 2:
+            return
+        key = sender_key(sender)
+        if not key:
+            return
+        flags = self.flags.setdefault(key, set())
+        if len(self.flags) > 2:
+            self.chat["type"] = "group"
+        if isinstance(sender.get("isSelf"), bool):
+            flags.add(sender["isSelf"])
+            if len(flags) > 1 or sum(True in f for f in self.flags.values()) > 1:
+                self.chat["selfConflict"] = True
+
+
+def sender_key(sender):
+    for field in ("id", "uid", "userId", "wxid", "uin", "qq"):
+        if value := _account(sender.get(field)):
+            return value
+    name = str(sender.get("name") or "").strip()
+    if name.casefold() not in _UNKNOWN_IDS and not name.startswith("未知"):
+        return "name:" + name
+    return None
+
+
+def _meta(manifest, source, source_format):
+    chat = chat_metadata(manifest)
     result = {"sourceFormat": source_format,
               "platform": str(manifest.get("platform") or "QQ"),
               "sourceName": "聊天统一档案" if source_format == "chatarchive/1" else "QQChatExporter",
@@ -135,7 +232,7 @@ def _chunks(manifest):
     return result
 
 
-def _sender(raw, chat):
+def normalize_sender(raw, chat):
     original = raw.get("sender")
     if original is None:
         original = {}
@@ -147,13 +244,20 @@ def _sender(raw, chat):
     name = original.get("name") or original.get("nickName") or original.get("nickname") or original.get("remark")
     if isinstance(name, str):
         result["name"] = name
-    if isinstance(original.get("isSelf"), bool):
-        result["isSelf"] = original["isSelf"]
-    # Exported selfUid/selfUin are stronger identity hints than display names.
-    if any(chat.get(hint) is not None and str(chat[hint]).strip() and
-           original.get(field) is not None and str(chat[hint]) == str(original[field])
-           for hint, field in (("selfUid", "uid"), ("selfUin", "uin"))):
-        result["isSelf"] = True
+    flags = {obj[key] for obj in (original, raw) for key in ("isSelf", "is_self")
+             if isinstance(obj.get(key), bool)}
+    for hint, field in _ACCOUNT_FIELDS:
+        sender_id = _account(result.get(field))
+        if sender_id is not None:
+            for source in (chat, raw):
+                account = _account(source.get(hint))
+                if account is not None:
+                    flags.add(account == sender_id)
+    if len(flags) > 1 or original.get("selfConflict") is True:
+        result["selfConflict"] = True
+    elif (flags and not chat.get("selfConflict") and sender_key(result)
+          and str(result.get("resolutionStatus") or "").strip().lower() in ("", "resolved")):
+        result["isSelf"] = flags.pop()
     return result
 
 
@@ -261,7 +365,7 @@ def normalize_analysis_message(raw, chat=None):
         voice = _transcript(raw, content, elements)
         analysis = "\n".join(value for value in (text, voice) if value).strip()
     return {"id": str(raw["id"]), "time": raw.get("time"),
-            "timestamp": raw.get("timestamp"), "sender": _sender(raw, chat or {}),
+            "timestamp": raw.get("timestamp"), "sender": normalize_sender(raw, chat or {}),
             "system": raw.get("system") is True or raw.get("type") == "system",
             "analysisText": analysis, "text": text, "voiceText": voice, "parts": parts}
 
@@ -280,8 +384,10 @@ def _jsonl(stream):
 
 def _validated(records, meta):
     count, seen = 0, set()
+    check = IdentityCheck(meta["chat"])
     for raw in records:
         message = normalize_analysis_message(raw, meta.get("chat"))
+        check.observe(raw, message["sender"], message["system"])
         if not message["id"] or message["id"] in seen:
             raise ValueError("档案存在空消息 ID 或重复消息 ID，无法可靠关联证据")
         seen.add(message["id"])
@@ -292,6 +398,8 @@ def _validated(records, meta):
     expected = meta.get("expectedMessageCount")
     if expected is not None and count != expected:
         raise ValueError("消息数量与导出清单不一致，请重新选择完整导出")
+    meta["isGroup"] = meta["chat"].get("type") == "group"
+    meta["selfConflict"] = meta["chat"].get("selfConflict", False)
 
 
 def _folder_records(paths):
@@ -364,7 +472,8 @@ def iter_analysis_input(path: str | pathlib.Path) -> tuple[pathlib.Path, Iterato
     """Return canonical source file, normalized iterator and local source metadata.
 
     Manifest/chunk paths are checked immediately. Record schemas, duplicates and
-    message counts are verified as the single-use iterator is consumed.
+    message counts are verified as the single-use iterator is consumed. Only
+    after exhaustion are metadata.isGroup and metadata.selfConflict final.
     """
     if not str(path or "").strip():
         raise ValueError("请选择统一档案或 QQChatExporter 的 JSON／JSONL／分块文件夹")

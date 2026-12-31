@@ -8,11 +8,15 @@
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/import.css" />
     <link rel="stylesheet" href="/onboarding.css" />
+    <link rel="stylesheet" href="/roles.css" />
     <link rel="stylesheet" href="/export.css" />
+    <link rel="stylesheet" href="/flow.css" />
+    <script src="/flow.js" defer></script>
     <script src="/export.js" defer></script>
     <script src="/workspace.js" defer></script>
     <script src="/analysis.js" defer></script>
     <script src="/import.js" defer></script>
+    <script src="/roles.js" defer></script>
     <script src="/onboarding.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/screenshots.js" defer></script>
@@ -490,7 +494,7 @@
                     </button>
                   </div>
                   <p class="field-hint">
-                    微信原生 TXT 或 ZIP 默认仅供浏览。要分析其中的私聊，请先在本机核对双方身份。JSON 档案可直接整合。
+                    要分析微信原生 TXT 或 ZIP，请先读取昵称并确认双人私聊。只保存档案时可跳过，JSON 档案可直接整合。
                   </p>
                   <p id="wechat-review-status" class="field-hint" role="status" aria-live="polite"></p>
                   <fieldset id="wechat-identities" hidden>
@@ -640,26 +644,18 @@
                 </div>
               </details>
             </section>
-            <div id="export-footer" class="form-footer">
-              <div>
-                <span class="footer-dot"></span>
-                <span id="ready-hint">连接 QQ 并选择会话后即可开始</span>
-              </div>
-              <div class="footer-actions">
-                <button type="button" id="stop" class="button secondary" hidden>停止任务</button>
-                <button type="submit" id="start" class="button primary" disabled>
-                  <span>开始导出</span>
-                  <svg><use href="#i-arrow" /></svg>
-                </button>
-              </div>
-            </div>
           </form>
           <aside id="export-result-column" class="result-column">
-            <section class="card result-card">
+            <section class="card result-card" id="flow-card">
               <div class="result-top">
-                <h2>档案预览</h2>
+                <h2>本次任务</h2>
                 <span id="status-badge" class="status-badge">待创建</span>
               </div>
+              <ol class="flow-steps" id="flow-steps" aria-label="任务进度">
+                <li><span>1</span>保存档案</li>
+                <li><span>2</span>分析对话</li>
+                <li><span>3</span>生成报告</li>
+              </ol>
               <div id="empty-art" class="art" aria-hidden="true">
                 <svg viewBox="0 0 280 156" fill="none">
                   <ellipse cx="140" cy="139" rx="91" ry="7" fill="#20392d" opacity=".09" />
@@ -688,7 +684,7 @@
                   />
                 </svg>
               </div>
-              <div class="result-copy">
+              <div class="result-copy" id="flow-copy">
                 <span id="result-symbol" class="result-symbol" hidden>
                   <svg><use href="#i-tray" /></svg>
                 </span>
@@ -702,7 +698,21 @@
                 </div>
                 <progress id="progress" max="100"></progress>
               </div>
-              <div class="result-stats">
+              <section id="flow-identity" hidden aria-labelledby="flow-identity-title">
+                <h3 id="flow-identity-title">哪位是你？</h3>
+                <p class="field-hint">这份记录没有明确标出本人，选一次就能继续。</p>
+                <div id="flow-people"></div>
+                <p id="flow-error" class="field-hint" role="alert" hidden></p>
+              </section>
+              <section id="flow-success" hidden>
+                <p id="flow-summary"></p>
+                <button type="button" class="button primary full" id="flow-open">打开关系报告 <svg><use href="#i-export" /></svg></button>
+                <div class="flow-links">
+                  <button type="button" class="text-button" id="flow-adjust">换个视角</button>
+                  <button type="button" class="text-button" id="flow-ai">用 AI 解读</button>
+                </div>
+              </section>
+              <div class="result-stats" id="flow-stats">
                 <div>
                   <strong id="message-count">—</strong>
                   <span>聊天消息</span>
@@ -737,6 +747,33 @@
                 在文件夹中查看
                 <svg><use href="#i-export" /></svg>
               </button>
+              <button type="button" class="button secondary full" id="flow-next" aria-expanded="false" aria-controls="flow-settings export-footer" hidden>开始下一次导出</button>
+              <div id="flow-settings">
+                <fieldset class="flow-choices">
+                  <legend class="sr-only">导出后如何处理</legend>
+                  <label><input type="radio" name="flow-mode" value="local" id="flow-local" checked />生成离线报告</label>
+                  <label><input type="radio" name="flow-mode" value="archive" id="flow-archive" />仅保存档案</label>
+                </fieldset>
+                <div id="flow-lens">
+                  <label for="flow-role">关系视角</label>
+                  <select id="flow-role" aria-describedby="flow-hint"><option value="friend">朋友</option></select>
+                  <p class="field-hint" id="flow-hint"></p>
+                </div>
+                <p id="flow-note" class="field-hint"></p>
+              </div>
+              <div id="export-footer" class="form-footer">
+                <div>
+                  <span class="footer-dot"></span>
+                  <span id="ready-hint">连接 QQ 并选择会话后即可开始</span>
+                </div>
+                <div class="footer-actions">
+                  <button type="button" id="stop" class="button secondary" hidden>停止任务</button>
+                  <button type="submit" form="export-form" id="start" class="button primary" disabled>
+                    <span>开始导出</span>
+                    <svg><use href="#i-arrow" /></svg>
+                  </button>
+                </div>
+              </div>
             </section>
             <div class="aside-note">
               <svg><use href="#i-lock" /></svg>
@@ -842,6 +879,11 @@
               会保存原截图、核对后的 JSON/JSONL
               和可浏览档案。媒体仅为截图裁片，不能恢复原图、动图、音频或视频。时间或身份不完整时，暂不开放关系分析。
             </p>
+            <section id="shot-flow">
+              <label class="check-row"><input type="checkbox" id="shot-auto" checked />保存后自动生成离线报告</label>
+              <label class="sr-only" for="shot-role">截图分析的关系视角</label>
+              <select id="shot-role"><option value="friend">朋友</option></select>
+            </section>
             <button type="button" id="shot-export" class="button primary">3. 保存截图档案</button>
             <p id="shot-result" role="status"></p>
             <div id="shot-result-actions" class="help-actions" hidden>
@@ -934,6 +976,15 @@
                   </span>
                 </label>
               </fieldset>
+              <div id="analysis-role-picker" class="role-picker" hidden>
+                <input type="radio" name="relationship" id="analysis-role-extra" value="" autocomplete="off" hidden />
+                <label for="analysis-role">全部关系 <span id="analysis-role-count"></span></label>
+                <select id="analysis-role" aria-describedby="analysis-role-note" autocomplete="off"></select>
+                <p id="analysis-role-note" class="role-note" role="status" hidden>
+                  <span id="analysis-role-icon" class="relationship-icon" aria-hidden="true"></span>
+                  <span id="analysis-role-hint"></span>
+                </p>
+              </div>
               <div class="analysis-mode-heading">
                 <span class="label">分析方式</span>
                 <span class="analysis-mode-note">默认仅在本机处理</span>
@@ -1228,8 +1279,8 @@
                   微信选“微信官方导出”，按指引操作，完成后在电脑微信查看。其他来源按连接说明准备；已经有兼容文件的，选择“整合已有导出”，继续以下归档步骤。
                 </li>
                 <li>选择好友或填写好友备注，再选择日期和保存位置。第一次建议先导出几天，确认结果。</li>
-                <li>点击“开始导出”，等待完成后点击“查看档案”。</li>
-                <li>要了解聊天情况，去“关系分析”读取档案、选择哪位是你和关系类型，先试“离线分析”。无需付费 API。</li>
+                <li>在“本次任务”选关系视角，点“导出并生成报告”或“整合并生成报告”。只想留存记录时选“仅保存档案”。</li>
+                <li>如果出现“哪位是你？”，点本人昵称即可继续。完成后点“打开关系报告”，可打印为 PDF。点“换个视角”可直接复用本次档案。</li>
               </ol>
               <div class="help-actions">
                 <button type="button" class="button secondary small" id="help-to-export">去聊天导出</button>
@@ -1577,6 +1628,11 @@
               <label><input type="radio" name="tour-relationship" value="best_friend" />
                 <span class="relationship-icon best-friend" aria-hidden="true">密</span>亲密朋友</label>
             </fieldset>
+            <div id="tour-role-picker" class="role-picker" hidden>
+              <input type="radio" name="tour-relationship" id="tour-role-extra" value="" autocomplete="off" hidden />
+              <label for="tour-role">全部关系 <span id="tour-role-count"></span></label>
+              <select id="tour-role" aria-describedby="tour-tip" autocomplete="off"></select>
+            </div>
           </div>
         </div>
 

@@ -47,6 +47,10 @@ body:has(#onboarding[open]) { overflow:hidden }
 :root[data-theme=dark] .tour-stage { background-color:#142f2a; background-image:radial-gradient(#a0ecdb22 .9px,transparent 1px) }
 :root[data-theme=dark] .tour-stage::before { opacity:.12 }
 .tour-scene { position:absolute; inset:0; display:grid; place-items:center }
+/* The interactive step needs its own intrinsic height. Its live controls
+   must remain reachable even when the art scenes use a fixed frame. */
+#onboarding[data-step="2"] .tour-stage { height:auto; padding-block:14px }
+#onboarding[data-step="2"] #tour-perspective { position:relative; inset:auto }
 .tour-drawing { position:absolute; width:100%; height:100%; fill:none; stroke:none; overflow:visible }
 .tour-file-row,.tour-ready {
   position:absolute;
@@ -137,6 +141,7 @@ body:has(#onboarding[open]) { overflow:hidden }
 }
 @media(max-height:600px) {
   .tour-stage { height:162px }
+  #onboarding[data-step="2"] .tour-stage { padding-block:7px }
   .tour-file-row,.tour-ready { bottom:5%; padding-block:5px }
   .tour-mini { padding:9px }
   .tour-person { margin-bottom:7px }

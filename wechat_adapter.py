@@ -2,6 +2,7 @@
 from __future__ import annotations
 import pathlib,json,subprocess,sys,os,queue,threading,hashlib,shutil,datetime
 from collections import Counter
+from analysis_input import IdentityCheck,chat_metadata,normalize_sender
 from core import ROOT,Cancelled,Transcriber,write_json,safe_child,emojis,save_archive,child_command
 
 from platform_support import data_root,require_wechat_support
@@ -45,6 +46,19 @@ def timestamp_ms(value):
  if d.tzinfo is None:d=d.replace(tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
  return int(d.timestamp()*1000)
 
+def _archive_sender(message,chat):
+ # The parsed exporter stores sender identity separately from the display
+ # name. Preserve a nested sender object when provided by a structured export.
+ original=message.get('sender')
+ sender=dict(original) if isinstance(original,dict) else {'name':original or '未知发送者'}
+ uid=message.get('sender_username')
+ if uid:
+  if sender.get('uid') and sender['uid']!=uid:sender['selfConflict']=True
+  sender['uid']=uid
+ status=message.get('sender_status')
+ if status and sender.get('resolutionStatus') in (None,'','resolved'):sender['resolutionStatus']=status
+ return normalize_sender({**message,'sender':sender},chat)
+
 def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filters=None,*,confirmed_self=None):
  stop=stop or threading.Event();filters=filters or {};source=pathlib.Path(source).resolve()
  from wechat_native import is_native,bundle_native
@@ -60,17 +74,22 @@ def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filte
  dest=pathlib.Path(dest).resolve();dest.mkdir(parents=True,exist_ok=True)
  cache_file=dest/'transcription-cache.json';cache=json.loads(cache_file.read_text(encoding='utf-8')) if cache_file.exists() else {};engine=None
  records=[];attachments=[];stats=Counter();voices=Counter();seen=set()
+ chat=chat_metadata(meta);check=IdentityCheck(chat)
  for i,m in enumerate(original):
   if stop.is_set():raise Cancelled('已停止整合，已保存的语音转写可继续使用')
+  rawtype=m.get('type_code',1)
+  try:code=int(rawtype);code=code & 0xff if code>0xffff else code
+  except (ValueError,TypeError):code=1
+  sender=_archive_sender(m,chat)
+  # A date range containing just two active members is still a group export.
+  check.observe(m,sender,code==10000)
   stamp=timestamp_ms(m.get('timestamp') if m.get('timestamp') is not None else m['time'])
   if stamp<filters.get('startTime',0)*1000 or stamp>filters.get('endTime',2**63)*1000:continue
   identity=[m.get('source_db'),m.get('local_id'),m.get('server_id'),m.get('sort_seq')]
   if all(v is None for v in identity):raise ValueError('微信消息缺少稳定ID，无法可靠关联转写')
   mid='wx-'+hashlib.sha256(json.dumps(identity,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:24]
   if mid in seen:raise ValueError('微信消息ID重复，请核对来源数据库与local_id')
-  seen.add(mid);rawtype=m.get('type_code',1)
-  try:code=int(rawtype);code=code & 0xff if code>0xffff else code
-  except (ValueError,TypeError):code=1
+  seen.add(mid)
   media=m.get('media') or {};text=str(m.get('content') or '')
   kind={3:'image',34:'audio',43:'video',62:'video',47:'sticker'}.get(code)
   if not kind and media:kind={'voice':'audio','emoji':'sticker'}.get(media.get('kind'),media.get('kind'))
@@ -108,16 +127,15 @@ def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filte
    parts.append(item);attachments.append({'messageId':mid,**item})
   if not parts:parts=[{'type':'text','text':text or str(m.get('content') or '[消息]')}]
   emoji=emojis(text);stats['unicodeEmoji']+=len(emoji)
-  sender={'uid':m.get('sender_username'),'name':m.get('sender') or '未知发送者','isSelf':m.get('is_self'),'resolutionStatus':m.get('sender_status')}
   records.append({'id':mid,'timestamp':stamp,'time':datetime.datetime.fromtimestamp(stamp/1000,datetime.timezone.utc).isoformat(),'sender':sender,'system':code==10000,'text':text,'voiceText':voice,'analysisText':'\n'.join(t for t in [text,voice] if t),'emoji':emoji,'parts':parts,'original':m})
   if i%100==0:log(f'整合微信消息 {i+1}/{len(original)}')
  if not records:raise ValueError('所选日期范围内没有微信消息')
  records.sort(key=lambda m:m['timestamp'])
- metadata={'chatInfo':{'name':meta.get('chat_name'),'type':meta.get('chat_type')}}
+ metadata={'chatInfo':{'name':meta.get('chat_name'),**chat}}
  result=save_archive(records,attachments,metadata,dest,dict(stats),dict(voices),platform='WeChat',exporter='wechat-chat-export',log=log)
  result['historyCompleteness']=meta.get('historyCompleteness','source_defined')
  result['exporter']=meta.get('exporter_version') or result.get('exporter','wechat-chat-export')
  thumbs=sum(1 for a in attachments if a.get('quality')=='thumbnail')
  if thumbs:result['warnings']=[f'{thumbs} 张图片仅保存了本机缩略图，原图不可用']
- result['senderResolutionCounts']=dict(Counter(m['sender']['resolutionStatus'] or 'unknown' for m in records));result['filter']=filters
+ result['senderResolutionCounts']=dict(Counter(m['sender'].get('resolutionStatus') or 'unknown' for m in records));result['filter']=filters
  write_json(dest/'manifest.json',result);return result

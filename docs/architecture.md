@@ -11,6 +11,8 @@
 | `web/onboarding.js` · `web/onboarding.css` | 首次启动判断、三步交互练习、离线动画与减少动态效果适配 |
 | `web/export.js` · `web/import.js` | 按平台选择导出入口、隔离来源路径、核对微信私聊身份与另存状态 |
 | `qq_messages.py` · `archive_text.py` | 由结构化消息生成无媒体的 QQ 档案，从统一档案流式写出可读 TXT / CSV |
+| `report_flow.py` · `web/flow.js` | 归档后自动分析、暂停和恢复本人选择、任务面板 |
+| `relationship_roles.py` · `web/roles.js` | 12 种视角的名称、分组、观察重点与推断边界，向各入口提供同一份配置 |
 | `web/analysis.js` · `web/screenshots.js` | 身份确认、AI 预览与同意状态、示例分析及独立的 OCR 草稿 |
 | `core.py` | QQ API、媒体关联、统一档案及本地语音转写 |
 | `wechat_adapter.py`、`wechat_worker.py`、`setup_wechat.py` | 微信适配、Windows 独立读取进程、可选组件安装 |
@@ -19,7 +21,7 @@
 | `relationship.py` | 身份、日期、脱敏、任务编排、分批及兼容接口传输 |
 | `local_analysis.py` · `sentiment.py` | 会话、联合时间矩阵、离线回顾、语气规则与分人分月计数 |
 | `analysis_prompts.py` · `analysis_response.py` | 各轮提示、长度契约、结构、引用继承与回显检查 |
-| `psychology_frameworks.py` | 四种关系的主辅理论、八维定义、固定推断要求 |
+| `psychology_frameworks.py` | 按视角装配主辅理论、八维定义、固定推断要求 |
 | `psychology_references.py` | 已核验的理论来源白名单 |
 | `report_public.py` | HTML 和 JSON 共用的嵌套字段白名单与文献注册表 |
 | `relationship_report.py` · `report_figures.py` · `report_monthly.py` | 中文论文排版、聚合图表、日历、跨月分组 |
@@ -51,6 +53,15 @@ flowchart TD
 本地服务绑定环回地址并使用当次授权令牌。语音和微信组件在可选路径加载；程序目录附近的开发运行环境回退仅用于旧工作区兼容，源码仓库不附带这些组件。
 
 桌面包中的 `ROOT` 只定位只读资源；`data_root(ROOT)` 定位用户日志、默认导出和可选微信组件。`CHATARCHIVE_DATA_DIR` 可为测试或便携部署显式指定数据目录。冻结程序通过 `--helper filepicker` 或 `--helper wechat_worker` 启动已知辅助入口，不将应用当成 Python 解释器。Mac 文件选择使用系统 `osascript`，Windows 使用独立进程的 Tkinter。
+
+## 从导出到报告
+
+`POST /api/start` 与 `POST /api/screenshots/export` 可附带 `"reportFlow":{"mode":"local","relationship":"colleague"}`。旧调用省略该字段时仍只归档，自动任务拒绝云端配置与额外参数。视角来自 `/api/config` 的 `relationshipRoles`。完整分析问题、理论及观察边界留在本机引擎。
+
+- `archiving → inspecting → analyzing → writing → complete`。档案先独立保存，自动流程与手动分析共用同一报告生成函数。HTML 和汇总 JSON 在同一磁盘暂存，检查取消和输入变化后一次重命名发布。
+- 身份不明时进入 `identity`。前端只拿本次任务 ID、参与者序号、昵称和发言条数，向 `/api/report-flow/resume` 提交 ID 和序号。恢复前校验任务和消息、清单文件的标识、大小及修改时间。应用进程仍在时刷新页面可继续。重启后可从保存的档案发起新分析。
+- 明确的群聊信号优先于双人消息计数。身份矛盾时不按第一条消息猜测本人。无法分析的档案进入 `archive_only`。取消分析进入 `stopped`，写入异常进入 `failed`，两者均保留已有档案。
+- 每次保存产生新的 `archiveRevision`，即使目录相同也清空旧身份、AI 预览和授权。切换视角需重新预览。进入 AI 设置不会发送聊天，也不会沿用自动流程的本地任务作为授权。
 
 ## 数据与界面边界
 

@@ -116,14 +116,15 @@ class AnalysisTests(unittest.TestCase):
         for secret in ("wxid_alice", "wxid_bob", "native-1", "DO_NOT_SEND_ORIGINAL", "Alice", "Bob", str(self.path)):
             self.assertNotIn(secret, serialized)
 
-    def test_all_four_relation_lenses(self):
+    def test_all_registered_relation_lenses(self):
         self.archive()
         suggestions = set()
         for kind in rel.RELATIONSHIPS:
             report = rel.analyze_prepared(self.prepare(kind), log=lambda _: None)
             self.assertEqual(report["relationship"], kind)
             suggestions.add(report["suggestions"][0])
-        self.assertEqual(len(suggestions), 4)
+        self.assertEqual(len(rel.RELATIONSHIPS), 12)
+        self.assertEqual(len(suggestions), len(rel.RELATIONSHIPS))
         with self.assertRaisesRegex(ValueError, "请选择"):
             self.prepare("boss")
 

@@ -5,6 +5,7 @@ import json
 from typing import NamedTuple
 
 from psychology_frameworks import build_psychology_prompt
+from relationship_roles import ROLE_PROFILES
 
 
 class OutputLimits(NamedTuple):
@@ -23,13 +24,6 @@ SYSTEM_PROMPT = """你写一份供当事人回顾的中文双人沟通报告。�
 只输出一个 JSON 对象，无 Markdown。结构示意如下，尖括号需换成实际值，数组长度依本轮要求调整。
 {"summary":"<主要观察及不确定处>","findings":[{"title":"<具体议题>","observation":"<可核对的行为与前后回应>","interpretation":"<一种谨慎解释>","alternatives":["<另一种符合语境的解释>"],"evidenceIds":["<消息ID>"]}],"portraits":[{"participantId":"<发言者ID>","description":"<这段记录中的表达特点>","strengths":["<有依据的做法>"],"communicationNeeds":["<可向本人核实的问题>"],"evidenceIds":["<自己的消息ID>"]}],"suggestions":["<下次可以直接说的一句话>"]}
 每项发现至少给一种具体替代解释，每项发现和画像各引 1 至 16 个真实、相关的消息 ID。跨消息比较至少引两条，双方互动要覆盖双方。画像只能引用本人发言。证据不足时明确说明，findings、strengths、communicationNeeds、suggestions 均可为空数组。建议应尊重拒绝与暂缓，不代替当事人作决定。"""
-
-_LENS_QUESTIONS = {
-    "friend": "邀请或求助后，有没有接受、婉拒、另约或实际跟进？另约也可能出于日程冲突。区分礼貌回应和持续互助。",
-    "family": "把提醒、分工和明说的情绪分开。对方有表达接受、压力或希望改变的地方吗？相同提醒可能源于临时事务。",
-    "partner": "亲近或空间请求得到了怎样的回应？如有分歧，分别查找澄清、道歉和接收方后续反馈。道歉本身无法确认修复。",
-    "best_friend": "倾诉时明确想要倾听、建议还是帮助了吗？对照回应与后续反馈。转移话题也可能出于隐私偏好或时间限制。",
-}
 
 _READ = "按顺序阅读 messages 全部文字。只引本轮 messages 的 id。区分提议、回应和后续反馈，避免把相邻但无关的消息配成问答。"
 _MERGE = (
@@ -76,7 +70,10 @@ def analysis_system(custom_prompt, partial=False, synthesis=False, framework_pro
         sections.append(f"整个 JSON 最多 {limits.json_chars} 字符。")
     if framework_profile:
         sections.append(build_psychology_prompt(framework_profile))
-        sections.append(_LENS_QUESTIONS[framework_profile["relationship"]])
+        role = ROLE_PROFILES[framework_profile["relationship"]]
+        sections.append(role["question"])
+        if role["group"] in ("工作", "学习", "生活"):
+            sections.append("限于双方明确谈及的事务。亲近和表露等维度缺少相关语境时直接略过，不把礼貌、配合或私下联系解读为恋爱意图。")
         sections.append(_FRAMEWORK_FIELDS)
     if custom_prompt:
         sections.append(_preference(custom_prompt))

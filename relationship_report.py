@@ -12,15 +12,13 @@ import math
 from pathlib import Path
 from typing import Any
 from analysis_input import archive_limitations
+from relationship_roles import RELATIONSHIPS as RELATIONSHIP_LABELS, ROLE_PROFILES
 from report_figures import circadian_chart, sentiment_chart
 from report_method import method_dialog, method_figure
 from report_monthly import monthly_figure
 from report_public import public_report
 
 
-RELATIONSHIP_LABELS = {
-    "friend": "朋友", "family": "亲人", "partner": "恋人", "best_friend": "闺蜜 / 亲密朋友"
-}
 COLORS = ["#315878", "#318985", "#e99c61", "#786699", "#b76172", "#7da4bd", "#87949c"]
 TYPE_LABELS = {"text": "文字", "audio": "语音", "image": "图片", "video": "视频", "sticker": "表情", "file": "文件", "other": "其他"}
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
@@ -309,11 +307,22 @@ def render_report(data: dict) -> str:
     return _render(public_report(data))
 
 
+def _cited_theory(theory: dict, references: list[dict]) -> str:
+    # Some lenses use theories without a source in the curated registry. Never
+    # attach another theory's paper, even if it is the only available link.
+    citations = "".join(
+        f'<a href="#ref-{index}">[{index}]</a>'
+        for index, item in enumerate(references, 1) if item["theoryId"] == theory["id"]
+    )
+    return _e(theory["name"]) + (f"<sup>{citations}</sup>" if citations else "")
+
+
 def _render(data: dict) -> str:
     stats = data.get("stats") or {}
     people = [person for person in data.get("participants", []) if isinstance(person, dict)]
     aliases = {str(person.get("id")): str(person.get("name") or ("我" if person.get("isSelf") else "对方")) for person in people}
-    relation = str(data.get("relationshipLabel") or RELATIONSHIP_LABELS.get(data.get("relationship"), "关系"))
+    role_id = data.get("relationship")
+    relation = RELATIONSHIP_LABELS.get(role_id) or str(data.get("relationshipLabel") or "关系")
     status = data.get("aiStatus") or {}
     ai_success = status.get("state") == "succeeded" and data.get("mode") == "ai"
     failed = status.get("state") == "failed"
@@ -365,17 +374,17 @@ def _render(data: dict) -> str:
     parts.append(f'<p class="keywords"><strong>关键词：</strong>{_e(relation)}、聊天互动、时间分布{keywords}、交流形象</p></section>')
     parts.append(method_figure(route))
     parts.append('<div class="paper-body"><section class="section" id="methods"><h2>1　数据与分析方法</h2>')
-    parts.append(f'<p>以{_e(relation)}为观察视角，共纳入 {_number(stats.get("messageCount"))} 条有效消息，'
+    focus = "，关注" + ROLE_PROFILES[role_id]["hint"] if role_id in ROLE_PROFILES else ""
+    parts.append(f'<p>本次从{_e(relation)}视角出发{_e(focus)}。共纳入 {_number(stats.get("messageCount"))} 条有效消息，'
                  f'分布在 {_number(stats.get("activeDays"))} 天。双方以别名表示。时间统一为 UTC+08:00，'
                  f'相邻消息间隔超过 {threshold} 分钟时划分新会话。</p>')
     parts.append(f'<p>{_e(coverage_description)}已有语音转写按文字处理，附件内容不参与分析。</p>')
     if framework:
-        auxiliary = "、".join(item["name"] for item in framework["auxiliaryTheories"])
+        primary = _cited_theory(framework["primaryTheory"], references)
+        auxiliary = "、".join(_cited_theory(item, references) for item in framework["auxiliaryTheories"])
         priorities = "、".join(dimension_names[key] for key in framework["priorityDimensions"][:4])
         applied = "AI 文本解释以" if ai_success else "配置的 AI 观察框架以"
-        basis = _e(applied + framework["primaryTheory"]["name"] + "为主，辅以" + auxiliary)
-        if references:
-            basis += f'<sup><a href="#references">[1–{len(references)}]</a></sup>'
+        basis = f"{applied}{primary}为主，辅以{auxiliary}"
         parts.append(f'<p>{basis}，关注{_e(priorities)}。理论用于组织观察，不作心理诊断或关系评分。</p>')
     excluded = []
     for field, label in [("systemMessages", "系统消息"), ("invalidTimes", "时间无效的消息"),
@@ -469,7 +478,7 @@ def _render(data: dict) -> str:
     if references:
         parts.append('<section class="references wide" id="references"><h2>框架参考文献</h2><ol>')
         for index, item in enumerate(references, 1):
-            parts.append(f'<li><span>[{index}]</span> <a href="{_e(item["url"])}" target="_blank" '
+            parts.append(f'<li id="ref-{index}"><span>[{index}]</span> <a href="{_e(item["url"])}" target="_blank" '
                          f'rel="noopener noreferrer">{_e(item["title"])}</a></li>')
         parts.append('</ol></section>')
     parts.append('<footer class="footer"><span>ChatArchiveTool　·　双人会话分析报告</span>'

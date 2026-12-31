@@ -84,10 +84,17 @@
   busy(true);e('result').textContent='正在保存…';
   try{
    const rows=draft.pages.flatMap(p=>p.rows.map(r=>({image:p.id,text:r.text,sender:r.sender,kind:r.kind,box:r.box,time:r.time?new Date(r.time).toISOString():''})));
-   const result=await api('screenshots/export',{generation:draft.generation,order:draft.pages.map(p=>p.id),rows,reviewed:true,output:e('output').value,name:e('name').value,selfName:e('self').value,otherName:e('other').value});
+   const automatic=e('auto').checked;
+   const options=automatic?{reportFlow:{mode:'local',relationship:e('role').value}}:{};
+   const result=await api('screenshots/export',{...options,generation:draft.generation,order:draft.pages.map(p=>p.id),rows,reviewed:true,output:e('output').value,name:e('name').value,selfName:e('self').value,otherName:e('other').value});
    e('result').textContent=`已保存 ${result.summary.messageCount} 条记录。${result.summary.unknownTimeCount} 条时间未知，${result.summary.unresolvedSenderCount} 条发送者未知。位置：${result.path}`;
    renderState(await api('state'));
    e('result-actions').hidden=false;
+   if(automatic){
+    if(officialWechat()){mode='import';updateMode();}
+    showView('export');
+    $('export-result-column').scrollIntoView({block:'start',behavior:scrollBehavior()});
+   }
   }catch(err){e('result').textContent='未保存：'+err.message;}finally{busy(false);pages();}
  };
  e('open').onclick=openArchive;e('folder').onclick=()=>action('open-folder');

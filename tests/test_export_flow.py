@@ -54,7 +54,7 @@ class ExportFlowTests(unittest.TestCase):
                 calls.append((route, body))
                 if route == '/api/messages/export':
                     target = Path(body['options']['outputDir']) / 'example.json'
-                    target.write_text(json.dumps({'messages': records(), 'chatInfo': {'type': 'private'}}), encoding='utf-8')
+                    target.write_text(json.dumps({'messages': records(), 'chatInfo': {'type': 'private', 'selfUid': 'a'}}), encoding='utf-8')
                     self.server.file = str(target)
                 data = {
                     '/health': {'status': 'healthy', 'mode': 'plugin', 'online': True},
@@ -79,6 +79,7 @@ class ExportFlowTests(unittest.TestCase):
                 state = self.done('connected')
                 self.assertEqual(state['sessions'], [{'index': 0, 'name': '示例乙', 'kind': '私聊'}])
                 self.post('start', dict(base, platform='QQ', mode='direct', session=0, messagesOnly=True,
+                                        reportFlow={'mode':'local','relationship':'mentor'},
                                         begin='2026-10-01', end='2026-10-01', output=str(self.root)))
                 state = self.done()
             finally:
@@ -88,6 +89,9 @@ class ExportFlowTests(unittest.TestCase):
         self.assertEqual(len(jobs), 1)
         self.assertTrue(jobs[0]['options']['skipFileDownload'])
         self.assertEqual(jobs[0]['filter']['endTime'] - jobs[0]['filter']['startTime'], 86399)
+        self.assertEqual(state['reportFlow']['phase'], 'complete')
+        self.assertEqual(state['analysisSummary']['relationshipLabel'], '师生')
+        self.assertEqual(state['analysisSummary']['coverage']['sentMessageCount'], 0)
         self.assertEqual(state['summary']['messageCount'], 3)
         self.assertFalse(state['summary']['mediaProvided'])
         req = {'archive': state['analysisArchive'], 'format': 'csv'}

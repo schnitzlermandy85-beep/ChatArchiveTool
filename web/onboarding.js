@@ -6,7 +6,7 @@ function setupOnboarding(config, openExport) {
   const dialog = $('onboarding');
   const scenes = [$('tour-source'), $('tour-perspective'), $('tour-report')];
   const choices = [...dialog.querySelectorAll('[name="tour-relationship"]')];
-  const liveChoices = [...document.querySelectorAll('input[name="relationship"]')];
+  const roles = new Map((config.relationshipRoles || []).map((role) => [role.id, role]));
   const hints = {
     friend: '朋友视角关注互助和共同活动',
     family: '亲人视角关注照顾和分工',
@@ -14,9 +14,9 @@ function setupOnboarding(config, openExport) {
     best_friend: '亲密朋友视角关注倾诉和支持',
   };
   const steps = [
-    ['先读入一份双人聊天', '从 QQ 或微信导出记录，或在「关系分析」里读取已有档案。没有文件？点「下一步」用示例试试。'],
-    ['确认自己，选个关系视角', '在「哪位是你」里选自己的名字。试着切换上方的身份和关系，示例报告会沿用你的选择。'],
-    ['先在本机生成一份报告', '保持「离线分析」，点击「生成关系报告」。完成后点「打开关系报告」，就能查看互动图表或保存 PDF。'],
+    ['先读入一份双人聊天', '从 QQ 或微信选一段双人私聊，导出后会自动分析。手边没有记录？点「下一步」用示例试试。'],
+    ['确认自己，选个关系视角', '选好自己的名字，再点一张关系卡片，或从「全部关系」里选择。示例报告会沿用你的选择。'],
+    ['先在本机生成一份报告', '在导出页选好关系，点「导出并生成报告」。确认身份后，点「打开关系报告」查看图表或保存 PDF。'],
   ];
   let step = 0;
   let seen = config.onboardingSeen;
@@ -24,7 +24,10 @@ function setupOnboarding(config, openExport) {
   let saving = false;
   const currentChoice = () => choices.find((item) => item.checked);
   function updateTip() {
-    if (step === 1) $('tour-tip').textContent = hints[currentChoice().value];
+    if (step !== 1) return;
+    const id = currentChoice().value;
+    const role = roles.get(id);
+    $('tour-tip').textContent = role?.hint ? role.label + ' · ' + role.hint : hints[id] || role?.label || '';
   }
   function replayAnimation() {
     const scene = scenes[step];
@@ -47,8 +50,9 @@ function setupOnboarding(config, openExport) {
     $('tour-demo').hidden = index !== 2;
     $('tour-demo').querySelector('span').textContent = demoArchive ? '生成示例报告' : '去关系分析';
     if (index === 2) {
+      const label = roles.get(currentChoice().value)?.label;
       $('tour-tip').textContent = demoArchive
-        ? '使用 1,724 条合成消息，无需登录或 API 密钥'
+        ? (label ? label + '视角 · ' : '') + '1,724 条合成消息，无需登录或 API 密钥'
         : '当前未找到内置示例，请选择自己的聊天档案';
     }
     updateTip();
@@ -63,8 +67,7 @@ function setupOnboarding(config, openExport) {
     if (dialog.open) return;
     replaying = replay;
     $('tour-self').value = 'self';
-    const selected = liveChoices.find(item => item.checked)?.value;
-    (choices.find(item => item.value === selected) || choices[0]).checked = true;
+    if (!chooseRole('tour', selectedRelationship())) chooseRole('tour', 'friend');
     $('tour-skip').textContent = replay ? '关闭教程' : '跳过教程';
     showStep(0, false);
     if (dialog.showModal) dialog.showModal();
@@ -105,8 +108,7 @@ function setupOnboarding(config, openExport) {
       return toast('当前任务还在运行。完成后可点「体验示例分析」。');
     }
     if (!confirmDemoSwitch()) return;
-    const choice = liveChoices.find(item => item.value === currentChoice().value);
-    if (choice) choice.checked = true;
+    if (!selectRelationship(currentChoice().value)) return toast('请选择可用的关系视角。');
     finish();
     loadDemo({ asOther: $('tour-self').value === 'other' });
   }

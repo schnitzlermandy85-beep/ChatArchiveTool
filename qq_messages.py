@@ -68,7 +68,7 @@ def _viewer_parts(message, attachments, stats, voices):
     return parts or [{'type': 'text', 'text': message['analysisText'] or '[无可显示正文]'}]
 
 
-def bundle_messages(source, dest, log=print, stop=None):
+def bundle_messages(source, dest, log=print, stop=None, *, group_chat=False):
     """Read QCE JSON, JSONL, chunked folders or structured ZIPs without extracting resources."""
     def check():
         if stop is not None and stop.is_set():
@@ -100,10 +100,11 @@ def bundle_messages(source, dest, log=print, stop=None):
     check()
     dest.mkdir(parents=True, exist_ok=True)
     chat = meta['chat']
+    if group_chat:
+        chat['type'] = 'group'
     result = save_archive(records, attachments, {'chatInfo': chat}, dest, dict(stats), dict(voices), log=log)
     result.update(mediaProvided=False, warnings=[_NO_MEDIA], historyCompleteness=meta.get('historyCompleteness', 'unknown'))
-    if str(chat.get('type', chat.get('chatType'))).lower() in ('group', 'groupchat', 'group_chat', '2', '群聊', '群'):
-        result['analysisEligible'] = False
+    if chat.get('type') == 'group':
         result['warnings'].append('已归档群聊。关系分析仅适用于双人会话。')
     write_json(dest / 'manifest.json', result)
     return result

@@ -130,7 +130,9 @@ def load_messages(source):
   for c in meta['chunked']['chunks']:
    f=safe_child(source,c['relativePath']);msgs.extend(json.loads(l) for l in f.read_text(encoding='utf-8-sig').splitlines() if l.strip())
  elif source.suffix.lower()=='.jsonl':
-  meta={};msgs=[json.loads(l) for l in source.read_text(encoding='utf-8-sig').splitlines() if l.strip()]
+  adjacent=source.parent/'manifest.json'
+  meta=json.loads(adjacent.read_text(encoding='utf-8-sig')) if source.name.lower()=='messages.jsonl' and adjacent.is_file() else {}
+  msgs=[json.loads(l) for l in source.read_text(encoding='utf-8-sig').splitlines() if l.strip()]
  else:
   meta=json.loads(source.read_text(encoding='utf-8-sig'));msgs=meta.get('messages',[])
  return validate_messages(meta,msgs)
@@ -167,10 +169,11 @@ class Transcriber:
   segments,_=self.model.transcribe(a,language='zh',beam_size=5,vad_filter=True,condition_on_previous_text=False)
   return ''.join(s.text for s in segments).strip()
 
-def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,cache_seed=None):
+def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,cache_seed=None,*,group_chat=False):
+ from analysis_input import IdentityCheck,chat_metadata,group_signal,normalize_sender
  if media_zip is None or not str(media_zip).strip():
   from qq_messages import bundle_messages
-  return bundle_messages(source,dest,log,stop)
+  return bundle_messages(source,dest,log,stop,group_chat=group_chat)
  stop=stop or threading.Event();dest=pathlib.Path(dest).resolve();dest.mkdir(parents=True,exist_ok=True)
  meta,msgs=load_messages(source);log(f'读取 {len(msgs)} 条消息')
  media_root=dest/'resources';media_root.mkdir(exist_ok=True);allfiles=[]
@@ -196,6 +199,8 @@ def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,ca
   if f.suffix.lower()=='.wav':
    stem=f.stem.split('_',1)[-1];file_index.setdefault(stem+'.amr',[]).append(f);file_index.setdefault(stem+'.silk',[]).append(f)
  cache_file=dest/'transcription-cache.json';cache=json.loads(cache_file.read_text(encoding='utf-8')) if cache_file.exists() else {};engine=None
+ # Paired media can disqualify a group, but cannot establish who the user is.
+ chat=chat_metadata(meta,group_chat=group_chat or group_signal(native));check=IdentityCheck(chat)
  seed=cache_seed or {};normalized=[];attachments=[];stats=Counter();voice_states=Counter()
  for i,m in enumerate(msgs):
   if stop.is_set():raise Cancelled('处理已停止；已完成的转写已保存，使用同一输出目录可继续')
@@ -236,17 +241,23 @@ def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,ca
    elif typ=='reply':body.append({'type':'reply','text':str(d.get('text') or d.get('content') or '[引用回复]'),'data':d})
   if not parts and not body:body=[{'type':'text','text':str(content.get('text',''))}];parts=[str(content.get('text',''))]
   text=''.join(parts);unicode_emoji=emojis(text);stats['unicodeEmoji']+=len(unicode_emoji)
-  sender=m.get('sender') or {};normalized.append({'id':str(m['id']),'timestamp':m.get('timestamp'),'time':m.get('time'),'sender':sender,'system':bool(m.get('system') or m.get('type')=='system'),'text':text,'voiceText':'\n'.join(voice_text),'analysisText':'\n'.join([t for t in [text,*voice_text] if t]),'emoji':unicode_emoji,'parts':body,'original':m})
+  sender=normalize_sender(m,chat);system=bool(m.get('system') or m.get('type')=='system')
+  check.observe(m,sender,system)
+  normalized.append({'id':str(m['id']),'timestamp':m.get('timestamp'),'time':m.get('time'),'sender':sender,'system':system,'text':text,'voiceText':'\n'.join(voice_text),'analysisText':'\n'.join([t for t in [text,*voice_text] if t]),'emoji':unicode_emoji,'parts':body,'original':m})
   if i%100==0 or i==len(msgs)-1:log(f'处理消息 {i+1}/{len(msgs)}，语音：'+str(dict(voice_states)))
- return save_archive(normalized,attachments,meta,dest,dict(stats),dict(voice_states),log=log)
+ return save_archive(normalized,attachments,{'chatInfo':{**(meta.get('chatInfo') or {}),**chat}},dest,dict(stats),dict(voice_states),log=log)
 
 def save_archive(normalized,attachments,meta,dest,stats,voice_states,platform='QQ',exporter='QQChatExporter',log=print):
  dest=pathlib.Path(dest);msgs=normalized
+ chat=meta.get('chatInfo') or {}
+ if chat.get('selfConflict') is True:
+  for message in msgs:message['sender'].pop('isSelf',None)
 
  with (dest/'messages.jsonl').open('w',encoding='utf-8') as f:
   for m in normalized:f.write(json.dumps(m,ensure_ascii=False)+'\n')
  write_json(dest/'media-manifest.json',attachments)
  summary={'format':'chatarchive/1','platform':platform,'chat':meta.get('chatInfo',{}),'messageCount':len(msgs),'firstTime':msgs[0].get('time'),'lastTime':msgs[-1].get('time'),'media':stats,'voiceTranscription':dict(voice_states),'historyCompleteness':'unknown','sourceExporter':exporter,'originalMediaNotRecoverable':True}
+ if chat.get('type')=='group':summary['analysisEligible']=False
  write_json(dest/'manifest.json',summary)
  with (dest/'analysis.txt').open('w',encoding='utf-8') as f:
   for m in normalized:

@@ -60,6 +60,7 @@ def main():
     # known examples and the documentation linked by the packaged README.
     for filename in (
         'README.md', 'THIRD_PARTY_NOTICES.md', 'docs/architecture.md',
+        'docs/relationship-roles.md', 'docs/images/flow-ready.png', 'docs/images/flow-complete.png',
         'docs/design.md', 'docs/psychology-requirements.txt', 'docs/releases.md',
         'docs/validation.md', 'docs/images/analysis.png', 'docs/images/report-mobile.png',
         'docs/images/paperbanana.png', 'docs/images/onboarding.gif',

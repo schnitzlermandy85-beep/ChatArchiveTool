@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import copy
 
+from relationship_roles import ROLE_PROFILES
 
-VERSION = "psychology-frameworks/1"
+
+VERSION = "psychology-frameworks/2"
 
 THEORY_REGISTRY = {
     "family_systems": {
@@ -21,7 +23,7 @@ THEORY_REGISTRY = {
     },
     "role_theory": {
         "id": "role_theory", "name": "角色理论",
-        "application": "观察双方明确表达的职责、分工、期待及其协商，不预设家庭角色。",
+        "application": "观察双方明确表达的职责、分工、期待及其协商，不预设身份或权责。",
         "contextNeeded": ["当事人明确说明的身份和角色期待", "对职责请求的同意、拒绝及协商上下文"],
         "noInference": ["不能由称呼或一次请求确定权力结构、孝顺程度或固定照护义务"],
     },
@@ -51,7 +53,7 @@ THEORY_REGISTRY = {
     },
     "social_exchange_theory": {
         "id": "social_exchange_theory", "name": "社会交换理论",
-        "application": "观察互助、负担、期待和公平感的明确表达，不把友情简化为算账。",
+        "application": "观察互助、负担、期待和公平感的明确表达，不给双方的付出定价。",
         "contextNeeded": ["双方对帮助和负担的具体表述", "较长时间内的需求、能力及情境变化"],
         "noInference": ["不能推断真实利益动机或逐笔相等义务", "回复条数或谢谢的次数不是付出价值"],
     },
@@ -69,7 +71,7 @@ THEORY_REGISTRY = {
     },
     "communal_exchange_distinction": {
         "id": "communal_exchange_distinction", "name": "关怀性与交换性关系区别",
-        "application": "区分按需要提供关怀与明确交换约定，朋友互助不必逐笔对账。",
+        "application": "区分按需要提供支持与明确交换约定，结合双方实际表达。",
         "contextNeeded": ["提供帮助时的情境、需要与明确约定", "接受者理解和双方期待"],
         "noInference": ["不能仅凭谢谢、礼物或一次付出给双方关系类型定性"],
     },
@@ -144,27 +146,8 @@ DIMENSION_REGISTRY = {
     },
 }
 
-_RELATIONSHIPS = {
-    "family": {
-        "label": "亲人", "primary": "family_systems", "auxiliary": ("role_theory", "attachment_theory"),
-        "priority": ("roles_expectations", "boundaries_agreements", "emotional_support", "proximity_responsiveness", "reciprocity", "shared_activities", "self_disclosure", "future_commitment"),
-    },
-    "partner": {
-        "label": "恋人", "primary": "attachment_theory", "auxiliary": ("triangular_theory_of_love", "interdependence_theory", "gottman_couple_interaction"),
-        "priority": ("proximity_responsiveness", "emotional_support", "boundaries_agreements", "future_commitment", "self_disclosure", "reciprocity", "shared_activities", "roles_expectations"),
-    },
-    "friend": {
-        "label": "朋友", "primary": "social_exchange_theory", "auxiliary": ("social_penetration_theory", "reciprocity_norm", "communal_exchange_distinction"),
-        "priority": ("reciprocity", "shared_activities", "self_disclosure", "emotional_support", "boundaries_agreements", "proximity_responsiveness", "future_commitment", "roles_expectations"),
-    },
-    "best_friend": {
-        "label": "闺蜜／亲密朋友", "primary": "social_penetration_theory", "auxiliary": ("self_disclosure", "social_support", "co_rumination"),
-        "priority": ("self_disclosure", "emotional_support", "boundaries_agreements", "reciprocity", "shared_activities", "proximity_responsiveness", "future_commitment", "roles_expectations"),
-    },
-}
-
 _RULES = (
-    "主理论与辅助理论的配置是产品的观察顺序，不是四类关系各有唯一或最优理论的科学定论。",
+    "主理论与辅助理论仅约定观察顺序，不代表某种关系有唯一或最优理论。",
     "关系类型只是用户选择的分析视角，不能自动判定双方真实关系、性别、家庭角色或是否排他。",
     "每个解释至少对应具体消息行为与前后回应，区分观察和推测，同时给出替代解释；缺少必要情境时明确无法判断。",
     "八个维度是可观察问题而非经过验证的量表；不生成依恋、亲密、忠诚、匹配或关系强度分数，也不画心理评分雷达图。",
@@ -178,15 +161,16 @@ _RULES = (
 
 def get_framework_profile(relationship):
     """Return a detached, JSON-safe profile for one explicit relationship lens."""
-    if not isinstance(relationship, str) or relationship not in _RELATIONSHIPS:
-        raise ValueError("心理学视角请选择 family、partner、friend 或 best_friend")
-    selected = _RELATIONSHIPS[relationship]
+    if not isinstance(relationship, str) or relationship not in ROLE_PROFILES:
+        raise ValueError("请选择已注册的关系视角")
+    selected = ROLE_PROFILES[relationship]
     return {
         "version": VERSION, "relationship": relationship, "relationshipLabel": selected["label"],
+        "evidenceQuestion": selected["question"], "roleBoundary": selected["boundary"],
         "primaryTheory": copy.deepcopy(THEORY_REGISTRY[selected["primary"]]),
         "auxiliaryTheories": [copy.deepcopy(THEORY_REGISTRY[theory]) for theory in selected["auxiliary"]],
-        "priorityDimensions": list(selected["priority"]),
-        "dimensionDefinitions": [copy.deepcopy(DIMENSION_REGISTRY[dimension]) for dimension in selected["priority"]],
+        "priorityDimensions": list(selected["priorityDimensions"]),
+        "dimensionDefinitions": [copy.deepcopy(DIMENSION_REGISTRY[dimension]) for dimension in selected["priorityDimensions"]],
         "rules": list(_RULES), "references": [],
     }
 
@@ -202,13 +186,6 @@ _PROMPT_DIMENSIONS = {
     "future_commitment": "观察具体未来安排、明确同意及后续调整；考虑愿望、客套或约束；不判断真实内心、履约可靠性或升级。",
 }
 
-_PROMPT_CONTEXT = {
-    "family": "家庭视角需重复互动、明确角色与其他成员背景；双人材料不能推断全家结构、代际传递、分化高低或Bowen三角（涉及至少三人）。一般职责与边界观察不全归Bowen。",
-    "partner": "伴侣视角需压力情境、请求与回应；依恋研究也涉及亲人及挚友，不能由聊天定安全／焦虑／回避型。Sternberg的亲密、激情、决定／承诺是不同构念，不打分；Gottman修复须看完整冲突与后续回应，不预测分手。",
-    "friend": "朋友视角需较长时间互助、双方期待、需要及能力背景；社会交换不等于人人只为利益。关怀性关系按需要支持，区别于明确交换约定，不要求即时偿还或逐笔对账。表露的个人化程度须结合接收方理解关怀，不能视为信任分数。",
-    "best_friend": "亲密朋友视角须把个人分享与接收者的理解关怀回应连起来。共同反刍仅在反复同一问题、持续猜测、负面情绪聚焦共同出现时谨慎讨论候选模式；考虑问题解决、新信息和当事人感受。不预设性别，不从反复倾诉断共同反刍或一定致焦虑。",
-}
-
 
 def build_psychology_prompt(profile):
     """Build bounded canonical rules; attached source metadata never becomes instructions."""
@@ -217,11 +194,11 @@ def build_psychology_prompt(profile):
     canonical = get_framework_profile(profile.get("relationship"))
     primary, auxiliaries = canonical["primaryTheory"], canonical["auxiliaryTheories"]
     lines = [f"【心理学观察框架｜{canonical['relationshipLabel']}】",
-             "所选关系仅是观察视角，不能据此分类真实关系或预设性别、家庭角色与独占。理论是解释问题的工具，不是聊天诊断或测量。",
+             "所选关系仅是观察视角，不能据此分类真实关系或预设性别、家庭角色与独占。P1、P2 只表示参与者，不标示职级、身份或权力。理论是解释问题的工具，不是聊天诊断或测量。",
              "主辅框架是产品的观察顺序，不表示理论对某类关系独占适用或最优。",
              "主框架：" + primary["name"] + "。" + primary["application"],
              "辅助框架：" + "；".join(theory["name"] + "：" + theory["application"] for theory in auxiliaries),
-             _PROMPT_CONTEXT[canonical["relationship"]],
+             canonical["roleBoundary"],
              "依照以下顺序关注八个可观察维度；每维同时考虑情境和替代解释，证据不足明确无法判断："]
     for dimension in canonical["priorityDimensions"]:
         lines.append(DIMENSION_REGISTRY[dimension]["name"] + "：" + _PROMPT_DIMENSIONS[dimension])
