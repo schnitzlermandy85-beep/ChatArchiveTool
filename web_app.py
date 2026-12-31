@@ -578,19 +578,34 @@ def make_server(controller=None,port=0):
      self.send(200,f.read_bytes(),mimetypes.guess_type(f.name)[0] or 'application/octet-stream',archive=True)
     except (ValueError,OSError):self.send(404,{'error':'文件不存在'})
    else:self.send(404,{'error':'未找到请求'})
+  def reject_post(self):
+   # HTTP/1.0 closes the socket after replying. On Windows unread inbound
+   # bytes can cause a reset that hides a 403 from the caller. Return the
+   # rejection first, then discard only a bounded, short body without parsing.
+   self.send(403,{'error':'请求验证失败'})
+   try:
+    length=int(self.headers.get('Content-Length',0))
+    if 0<length<=65536:
+     self.connection.settimeout(.25)
+     self.rfile.read(length)
+   except (ValueError,OSError):pass
   def do_POST(self):
    origin=self.headers.get('Origin');expected=f'http://{self.headers.get("Host")}'
-   if not self.allowed_host() or not self.authenticated() or (origin and origin!=expected):self.send(403,{'error':'请求验证失败'});return
+   if not self.allowed_host() or not self.authenticated() or (origin and origin!=expected):self.reject_post();return
    try:
     length=int(self.headers.get('Content-Length',0))
     route=urllib.parse.urlsplit(self.path).path
     if route=='/api/intake/upload':
+     # A bad filename or content type can also reject a small POST before
+     # receive() reads its body. Keep large uploads on the streaming path.
+     import io
+     self.connection.settimeout(45)
+     incoming=io.BytesIO(self.rfile.read(length)) if 0<length<=65536 else self.rfile
      if self.headers.get('Content-Type','').split(';')[0]!='application/octet-stream':
       raise ValueError('拖入的文件格式不正确')
      name=urllib.parse.unquote(self.headers.get('X-File-Name',''),errors='strict')
      with controller.local_io('intake'):
-      self.connection.settimeout(45)
-      result=controller.intake.receive(self.rfile,length,name)
+      result=controller.intake.receive(incoming,length,name)
      self.send(200,result);return
     limit=12*1024*1024 if route=='/api/screenshots/upload' else 2*1024*1024 if route=='/api/screenshots/export' else 65536
     if not 0<length<=limit or self.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError('请求格式不正确')

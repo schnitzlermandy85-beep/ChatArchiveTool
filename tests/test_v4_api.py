@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import quote
 
 from test_onboarding import running_server
@@ -124,6 +125,22 @@ class DesktopApiTests(unittest.TestCase):
                        'team@example.org', 'synthetic-id-', str(self.root)):
             if marker in text:
                 self.fail(f'Unexpected private field in response or report: {marker!r}')
+
+    def test_denied_upload_gets_json_even_with_a_separate_body_packet(self):
+        conn = HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
+        try:
+            with patch.object(self.server.controller.intake, 'receive') as receive:
+                conn.putrequest('POST','/api/intake/upload')
+                conn.putheader('Content-Type','application/octet-stream')
+                conn.putheader('Content-Length','8192')
+                conn.endheaders()
+                conn.send(b'x'*8192)
+                response = conn.getresponse()
+                self.assertEqual(response.status,403)
+                self.assertIn('error',json.load(response))
+                receive.assert_not_called()
+        finally:
+            conn.close()
 
     def test_new_endpoints_require_authentication_and_validate_input(self):
         upload = '/api/intake/upload'
