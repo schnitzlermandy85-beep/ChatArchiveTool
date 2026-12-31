@@ -1,0 +1,322 @@
+"""Discover chat exports inside one explicitly chosen local folder.
+
+The picker holds opaque, short-lived references, not message bodies. Inspection
+is advisory: the selected source still goes through the usual import checks.
+"""
+from __future__ import annotations
+
+import codecs
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import secrets
+import threading
+import zipfile
+import zlib
+
+from analysis_input import MAX_ARCHIVE_BYTES, MAX_MANIFEST_BYTES, _chunks, _expected_count, chat_metadata
+from core import Cancelled
+from file_intake import FileIntake, MAX_DROP_BYTES, _EXTENSIONS, _json_header, _link, _prefix, _source_path
+from wechat_native import HEADER, MAX_TEXT, _MEDIA_FOLDERS, validated_entries
+
+MAX_DEPTH = 6
+MAX_ENTRIES = 5000
+MAX_CANDIDATES = 512
+MAX_SESSIONS = 200
+_PREVIEW = 256 * 1024
+_SKIP = {'__macosx', 'resources', 'media', 'attachments', 'source-native',
+         'relationship-reports', 'node_modules', 'library', 'appdata', 'containers',
+         'db', 'database', 'databases', 'db_storage', 'filestorage', 'nt_qq',
+         'xwechat_files', 'wechat files', 'tencent files', *_MEDIA_FOLDERS}
+_EXPIRED = '会话来源已变化或选择已失效，请重新扫描导出目录'
+
+
+def _check(stop):
+    if stop is not None and stop.is_set():
+        raise Cancelled('已停止扫描导出目录')
+
+
+def _stamp(path):
+    info = path.stat(follow_symlinks=False)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _local(path):
+    # Never follow a link inserted into a previously listed parent directory.
+    if _source_path(path) != path:
+        raise ValueError(_EXPIRED)
+    return path
+
+
+def _inventory(root, stop):
+    """Bound the entire walk, including unrelated entries and deep folders."""
+    todo, files, visited, truncated = [(root, 0)], set(), 0, False
+    while todo:
+        folder, depth = todo.pop()
+        _check(stop)
+        try:
+            with os.scandir(_local(folder)) as entries:
+                for entry in entries:
+                    _check(stop)
+                    visited += 1
+                    if visited > MAX_ENTRIES:
+                        return files, True
+                    if entry.name.startswith('.') or entry.name.casefold() in _SKIP:
+                        continue
+                    path = folder / entry.name
+                    if _link(path):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth < MAX_DEPTH:
+                            todo.append((path, depth + 1))
+                        else:
+                            truncated = True
+                    elif path.suffix.lower() in _EXTENSIONS and entry.is_file(follow_symlinks=False):
+                        files.add(path)
+        except (OSError, ValueError, RuntimeError):
+            if folder == root:
+                raise ValueError('无法读取所选导出目录，请核对位置和权限') from None
+    return files, truncated
+
+
+def _json_details(path):
+    limit = MAX_MANIFEST_BYTES if path.name.lower() == 'manifest.json' else _PREVIEW
+    raw = _prefix(path, limit + 1)
+    if len(raw) <= limit:
+        data = json.loads(raw.decode('utf-8-sig'))
+        if not isinstance(data, dict):
+            return {}, None
+        rows = data.get('messages')
+        return data, len(rows) if isinstance(rows, list) else None
+    if path.name.lower() == 'manifest.json':
+        raise ValueError('清单过大')
+    return _json_header(codecs.getincrementaldecoder('utf-8-sig')().decode(raw)), None
+
+
+def _zip_details(path):
+    # FileIntake has already identified one structured export. Read only its
+    # manifest, without opening any attachments or extracting members.
+    with zipfile.ZipFile(path) as archive:
+        remaining = MAX_MANIFEST_BYTES
+        for item in validated_entries(archive):
+            if item.is_dir() or item.filename.split('/')[-1] != 'manifest.json':
+                continue
+            remaining -= item.file_size
+            if remaining < 0:
+                break
+            data = json.loads(archive.read(item).decode('utf-8-sig'))
+            if isinstance(data, dict) and ('chunked' in data or data.get('format') == 'chatarchive/1'):
+                return data
+    raise ValueError('缺少清单')
+
+
+def _display_name(data, path):
+    info = data.get('chatInfo') or data.get('chat') or {}
+    fallback = path.name if path.is_dir() else path.stem
+    if path.name.lower() in ('chat_full_parsed.json', 'manifest.json', 'messages.jsonl', '聊天记录.txt'):
+        fallback = path.parent.name
+    for value in (data.get('chat_name'), info.get('name'), info.get('peerName'), fallback):
+        if isinstance(value, str):
+            name = ' '.join(''.join(c for c in value if c.isprintable()).split())
+            if name and '/' not in name and '\\' not in name:
+                return name[:80]
+    return '未命名会话'
+
+
+def _row(source, data, observed_count):
+    path = Path(source['path'])
+    kind = source['kind']
+    suffix = ' ' + path.suffix[1:].upper() if path.is_file() else '目录'
+    label = {'qq': 'QQ', 'wechat-json': '微信', 'wechat-native': '微信原生', 'archive': '统一档案'}[kind]
+    if kind == 'qq' and 'chunked' in data:
+        label += ' 分块'
+    if kind == 'wechat-native' and path.is_dir():
+        label += '分批'
+    meta = chat_metadata(data)
+    types = {str(meta.get(key, '')).strip().lower() for key in ('type', 'chatType')}
+    if source.get('groupChat') or 'group' in types:
+        chat = '群聊'
+    elif types & {'private', 'friend', 'single', 'c2c', '1', '私聊'}:
+        chat = '私聊'
+    else:
+        chat = '待确认'
+    count = _expected_count(data)
+    if count is None:
+        count = data.get('message_count', observed_count)
+    if count is None and 'chunked' in data:
+        counts = [n for _, n in _chunks(data)]
+        if None not in counts:
+            count = sum(counts)
+    return {'id': secrets.token_urlsafe(16), 'name': _display_name(data, path),
+            'kind': chat, 'platform': source['platform'], 'sourceKind': kind,
+            'format': label + suffix, 'count': count if type(count) is int and count >= 0 else None}
+
+
+def _batches(folder, files, stop):
+    """Dukou keeps one transcript per batch and an unrelated index at root."""
+    batches = folder / 'batches'
+    watched = [folder, batches]
+    found = False
+    with os.scandir(_local(batches)) as entries:
+        for i, item in enumerate(entries):
+            _check(stop)
+            child = batches / item.name
+            if i >= MAX_ENTRIES or _link(child):
+                raise ValueError('批次目录不完整')
+            if item.is_dir(follow_symlinks=False):
+                watched.append(_local(child))
+                text = child / '聊天记录.txt'
+                if text not in files or text.stat().st_size > MAX_TEXT:
+                    raise ValueError('缺少批次聊天文件')
+                watched.append(text)
+                found = True
+    if not found:
+        raise ValueError('未找到有效批次')
+    return watched
+
+
+def _inspect(path, before, files, covered, intake, stop):
+    watched, data, count = [path], {}, None
+    suffix = path.suffix.lower()
+    target = path
+    if path.is_dir():
+        watched = _batches(path, files, stop)
+    elif path.name.lower() == 'messages.jsonl' and os.path.lexists(path.parent / 'manifest.json'):
+        # Never let a skipped or unsafe manifest be loaded implicitly.
+        return None
+    elif suffix == '.json':
+        data, count = _json_details(path)
+        if 'chunked' in data:
+            parts = [path.parent / name for name, _ in _chunks(data)]
+            covered.update(parts)
+            if any(part not in files for part in parts):
+                raise ValueError('分块超出扫描范围')
+            watched += parts
+            # The analysis reader prefers a sibling messages.jsonl when
+            # opening a directory. Never let it override the selected chunks.
+            if path.name == 'manifest.json' and not os.path.lexists(path.parent / 'messages.jsonl'):
+                target = path.parent
+        elif data.get('format') == 'chatarchive/1':
+            rows = path.parent / 'messages.jsonl'
+            if path.name != 'manifest.json' or rows not in files:
+                raise ValueError('缺少完整档案')
+            covered.add(rows)
+            watched.append(rows)
+            target = path.parent
+    elif suffix in {'.txt', '.jsonl'} and before[2] <= _PREVIEW:
+        text = _prefix(path, _PREVIEW).decode('utf-8-sig').replace('\r\n', '\n')
+        if suffix == '.txt':
+            count = sum(1 for _ in HEADER.finditer(text))
+        else:
+            count = sum(1 for line in text.splitlines() if line.strip())
+    # An adjacent manifest can change how a loose messages.jsonl is read.
+    # A new messages.jsonl can also override a QCE folder's chunk manifest.
+    if target == path.parent or path.name.lower() == 'messages.jsonl':
+        watched.append(path.parent)
+    stamps = {}
+    for dependency in watched:
+        _check(stop)
+        stamps[dependency] = _stamp(_local(dependency))
+    if stamps[path] != before:
+        raise ValueError(_EXPIRED)
+    if 'chunked' in data and sum(stamps[p][2] for p in parts) > MAX_ARCHIVE_BYTES:
+        raise ValueError('消息分块过大')
+    source = intake.inspect(target)
+    if source['kind'] == 'unknown' or (path.is_dir() and source['kind'] != 'wechat-native'):
+        return None
+    if suffix == '.zip' and source['kind'] != 'wechat-native':
+        data = _zip_details(path)
+    row = _row(source, data, count)
+    if row['kind'] == '群聊':
+        source['groupChat'] = True
+    return row, source, stamps
+
+
+class LocalSessions:
+    """One active scan per picker. A rescan or clear revokes old selections."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._epoch = 0
+        self._items = {}
+        self.truncated = False
+
+    def clear(self):
+        with self._lock:
+            self._epoch += 1
+            self._items.clear()
+            self.truncated = False
+            return self._epoch
+
+    def scan(self, folder, stop=None):
+        current = self.clear()
+        _check(stop)
+        try:
+            root = _source_path(folder)
+        except (OSError, RuntimeError, UnicodeError):
+            raise ValueError('请重新选择可读取的本机导出目录') from None
+        home = Path.home().resolve()
+        if (not root.is_dir() or root == root.parent or root in (home, home.parent)
+                or root.name.casefold() in _SKIP):
+            raise ValueError('请选择具体的聊天导出目录')
+        files, truncated = _inventory(root, stop)
+        batch_roots = {p.parents[2] for p in files if len(p.relative_to(root).parts) >= 3
+                       and p.name == '聊天记录.txt' and p.parents[1].name == 'batches'}
+        covered = {p for p in files if (p.parent in batch_roots and p.name == '聊天记录.txt')
+                   or (p.parents[1].name == 'batches' and p.parents[2] in batch_roots)}
+        # Process manifests before loose JSONL so their chunks never become
+        # separate sessions. An incomplete export should never look complete.
+        paths = sorted(files | batch_roots, key=lambda p: (
+            p.name.lower() != 'manifest.json', p.suffix.lower() == '.jsonl', str(p)))
+        result, items, seen = [], {}, set()
+        incomplete = {p.parent for p in files if p.name.lower() == 'manifest.json'}
+        attempted = 0
+        with closing(FileIntake()) as intake:
+            for path in paths:
+                _check(stop)
+                if path in covered or (path.suffix.lower() == '.jsonl'
+                                       and any(parent in incomplete for parent in path.parents)):
+                    continue
+                if len(result) >= MAX_SESSIONS or attempted >= MAX_CANDIDATES:
+                    truncated = True
+                    break
+                attempted += 1
+                try:
+                    info = _stamp(_local(path))
+                    if info[:2] in seen:
+                        continue
+                    limit = {'.txt': MAX_TEXT, '.jsonl': MAX_ARCHIVE_BYTES}.get(path.suffix.lower(), MAX_DROP_BYTES)
+                    if info[2] > limit:
+                        truncated = True
+                        continue
+                    inspected = _inspect(path, info, files, covered, intake, stop)
+                    if path.name.lower() == 'manifest.json':
+                        incomplete.discard(path.parent)
+                    if not inspected:
+                        continue
+                    row, source, stamps = inspected
+                except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError):
+                    continue
+                seen.update(stamp[:2] for stamp in stamps.values())
+                items[row['id']] = source, stamps
+                result.append(row)
+        _check(stop)
+        with self._lock:
+            if self._epoch != current:
+                raise Cancelled('扫描结果已更新')
+            self._items, self.truncated = items, truncated
+        return sorted(result, key=lambda row: (row['name'].casefold(), row['platform']))
+
+    def resolve(self, id):
+        with self._lock:
+            entry = self._items.get(id) if isinstance(id, str) else None
+            if entry:
+                source, stamps = entry
+                try:
+                    if all(_stamp(_local(path)) == stamp for path, stamp in stamps.items()):
+                        return dict(source)
+                except (OSError, ValueError, RuntimeError):
+                    pass
+                del self._items[id]
+        raise ValueError(_EXPIRED)

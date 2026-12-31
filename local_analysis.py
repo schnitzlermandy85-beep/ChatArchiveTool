@@ -8,6 +8,7 @@ import re
 import statistics
 from typing import NamedTuple
 
+from message_context import UNRESOLVED, clauses
 from relationship_roles import selected_self_role
 
 
@@ -25,7 +26,9 @@ def _cue(label, pattern, question, alternative, action):
     return _Cue(label, re.compile(pattern, re.IGNORECASE), question, alternative, action)
 
 
-_CARE = _cue("关怀词句", r"注意安全|早点休息|辛苦了|还好吗|照顾好|记得吃饭|好好吃饭|多喝水",
+_SOOTHE = (r"(?:不要|(?<!特)别|不用|不必|无需|没必要)(?:再|太|那么|这么|一直)?"
+           r"(?:[为替].{1,6})?(?:担心|难过|伤心|着急|害怕|紧张|焦虑)")
+_CARE = _cue("关怀词句", _SOOTHE + r"|注意安全|早点休息|辛苦了|还好吗|照顾好|记得吃饭|好好吃饭|多喝水",
              "当时更需要提醒还是倾听？", "问候也可能是日常习惯。", "询问对方希望得到哪种关心。")
 _NEEDS = _cue("需求与请求词句", r"我需要|我希望|希望你|能不能|可以帮|想让你|请你",
               "请求具体到什么程度？", "询问可能只是试探可行性。", "说明想请对方做什么，并留出婉拒的空间。")
@@ -37,9 +40,42 @@ _BOUNDARIES = _cue("边界与暂缓词句", r"不方便|不想|暂时不|需要�
                    "暂缓的是哪件事？", "表达可能只针对当时的日程。", "确认哪些事情需要先暂停。")
 _REPAIR = _cue("道歉与澄清词句", r"抱歉|对不起|我说重了|误会|重新说|冷静一下",
                "之后是否澄清了原意？", "致歉也可能只是礼貌用语。", "回顾双方希望怎样澄清误会。")
-_CONSENT = _cue("意愿与拒绝", r"你愿意|不愿意|可以牵手|不方便见|不想见|不合适|不舒服|别再约|不勉强|没准备好|拒绝|尊重你的选择|不想继续",
+_CONSENT = _cue("意愿与拒绝", r"你愿意|不愿意|可以牵手|不方便见|不想见|不合适|让我不舒服|别再约|不勉强|没准备好|拒绝|尊重你的选择|不想继续",
                 "这段话针对哪一次邀请或接触？", "对一件事的回应不能代替对其他事的选择。",
                 "遇到拒绝或犹豫时先停下，尊重对方当下的选择和之后改变想法的权利。")
+
+# A handoff topic can include a question or a refusal. Only concrete task
+# verbs with a clear subject qualify for the narrower, separately cited counts.
+_TASK_VERB = r"(?:核对|复核|确认|汇总|整理|跟进|对接|处理|审核|提交|推进|协调|检查|交接|修改|交付|接手)"
+_SELF_TASK = re.compile(
+    r"(?:这件事|这项任务|这块|这部分|这个项目)(?:由)?我负责|"
+    r"(?:由我(?:来|负责)?|我(?:今天|明天|今晚|稍后|马上|先)?(?:会负责|来负责|来|负责|会|愿意))" + _TASK_VERB
+)
+_DISPATCH = re.compile(
+    r"(?:(?:让|请|叫|安排|要求|(?<!需)要|派|交给|指派|分配|分派|分给)(?:给|由)?[我你您]|"
+    r"请(?:你|您)?帮我|我被(?:安排|分配|分派|要求|指派|派)|[你您](?=来|负责))"
+    r"(?:来|去|负责)?" + _TASK_VERB
+)
+_NONCOMMITTAL = re.compile(
+    r"要不|是否|可能|也许|应该|原本|原先|之前|曾经|建议|希望|考虑|需要我|不|没(?!问题)|未必|谁|为何|为什么|怎么"
+)
+_HANDOFF = _cue("任务分工与交接",
+                r"交接|接手|任务分配|分工|谁来跟进|负责人|[你我谁]负责|对接人|" + _SELF_TASK.pattern + "|" + _DISPATCH.pattern,
+                "谁提出了分工，谁明确回应了接手范围？", "分派或请求本身不能证明接收方已经同意。",
+                "把下一次交接的负责人、所需资料和接手时间写在同一条消息里。")
+_SOOTHING = re.compile(_SOOTHE)
+
+
+def _task_form(part):
+    if part.indirect or part.conditional or part.question or _NONCOMMITTAL.search(part.text):
+        return None
+    # “安排我来核对” contains “我来核对”. Check the outer request first.
+    if _DISPATCH.search(part.text):
+        return "assigned"
+    if _SELF_TASK.search(part.text):
+        return "offer"
+    return None
+
 
 _CUE_FOCUS = {
     "friend": (_PLANS, _THANKS, _NEEDS),
@@ -47,9 +83,7 @@ _CUE_FOCUS = {
     "partner": (_NEEDS, _REPAIR, _CARE),
     "best_friend": (_THANKS, _CARE, _BOUNDARIES),
     "colleague": (
-        _cue("任务分工与交接", r"交接|接手|任务分配|分工|谁来跟进|我来跟进|负责人|[你我谁]负责|对接人",
-             "负责人与交接内容是否都已确认？", "分工可能还在征求意见。",
-             "把下一次交接的负责人、所需资料和接手时间写在同一条消息里。"),
+        _HANDOFF,
         _cue("进度与交付节点", r"项目进度|同步进度|排期|里程碑|工期|截止时间|延期|上线时间|时间节点|交付日期",
              "提到的是预估时间还是已约定的期限？", "时间变化也可能来自外部依赖。",
              "同步进度时列明已完成的部分、尚缺的条件和下次更新时间。"),
@@ -97,7 +131,7 @@ _CUE_FOCUS = {
         _cue("交付与验收", r"验收|交付|交稿|签收|定稿|收货|返工|修改次数|校样|成品确认",
              "交付版本、验收条件和反馈期限是否一致？", "收到文件只说明可能完成了传递。",
              "提交成果时注明版本、可核对的验收条件和反馈期限。"),
-        _cue("售后与问题跟进", r"售后|退款|退货|换货|工单|回访|保修|补发|客诉|投诉|响应时效",
+        _cue("售后与问题跟进", UNRESOLVED + r"|售后|退款|退货|换货|工单|回访|保修|补发|客诉|投诉|响应时效",
              "问题当前处于受理、处理中还是已确认解决？", "进度通知可能由系统自动发出。",
              "跟进售后时给出当前处理状态、下一步安排和预计更新时间。"),
     ),
@@ -224,6 +258,8 @@ class _Speaker:
         self.count = self.characters = self.questions = 0
         self.hits = Counter()
         self.examples = defaultdict(list)
+        self.task_forms = Counter()
+        self.task_examples = {}
         self.fallback = []
 
     def observe(self, message, cues):
@@ -233,11 +269,36 @@ class _Speaker:
         self.questions += int("?" in text or "？" in text)
         if len(self.fallback) < 4:
             self.fallback.append(mid)
-        for cue in cues:
-            if cue.pattern.search(text):
+        candidates = [cue for cue in cues if cue.pattern.search(text)]
+        if not candidates:
+            return
+        matched, forms = set(), set()
+        for part in clauses(text):
+            if part.indirect:
+                continue
+            for cue in candidates:
+                value = _SOOTHING.sub("", part.text) if cue is _BOUNDARIES else part.text
+                if cue.pattern.search(value):
+                    matched.add(cue.label)
+                    if cue is _HANDOFF:
+                        form = _task_form(part)
+                        if form:
+                            forms.add(form)
+        for cue in candidates:
+            if cue.label in matched:
                 self.hits[cue.label] += 1
                 if len(self.examples[cue.label]) < 2:
                     self.examples[cue.label].append(mid)
+        for form in forms:
+            self.task_forms[form] += 1
+            self.task_examples.setdefault(form, mid)
+
+    def examples_for(self, cue):
+        ids = self.examples.get(cue.label, [])
+        if cue is _HANDOFF:
+            # Show a real example for each form even after many generic mentions.
+            ids = list(dict.fromkeys([*self.task_examples.values(), *ids]))
+        return ids[:2]
 
     def evidence(self):
         # Give each matched topic an example before filling spare slots.
@@ -251,12 +312,25 @@ def _cue_finding(cue, speakers, labels):
     if not total:
         return None
     split = "、".join(f"{labels[pid]} {n:,} 条" for pid, n in counts.items())
-    ids = [mid for speaker in speakers.values() for mid in speaker.examples.get(cue.label, ())]
+    ids = [mid for speaker in speakers.values() for mid in speaker.examples_for(cue)]
+    observation = f"共有 {total:,} 条文字含相关词句，其中{split}。同一条消息在此项只计一次。"
+    if cue is _HANDOFF:
+        forms = []
+        for key, name in (("offer", "第一人称接手表述"), ("assigned", "分派或请求表述")):
+            count = sum(speaker.task_forms[key] for speaker in speakers.values())
+            if count:
+                forms.append(f"{name} {count:,} 条")
+        if forms:
+            observation += "其中" + "、".join(forms) + "。"
+            if len(forms) == 2:
+                observation += "一条消息可以出现两类表述。"
+        else:
+            observation += "没有匹配到明确的接手或分派句式。"
     return {
         "title": "可回顾的" + cue.label,
-        "observation": f"共有 {total:,} 条文字含相关词句，其中{split}。同一条消息在此项只计一次。",
+        "observation": observation,
         "interpretation": f"{cue.question}仅凭词句不能判断当事人的意图或事情的结果。",
-        "alternatives": [cue.alternative, "否定、转述和引用也可能触发匹配。"],
+        "alternatives": [cue.alternative, "提问、否定和未识别的转述也可能触发词组匹配。"],
         "evidenceIds": ids,
     }
 

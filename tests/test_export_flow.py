@@ -42,6 +42,21 @@ class ExportFlowTests(unittest.TestCase):
             time.sleep(.01)
         self.fail('worker did not finish')
 
+    def test_cancel_login_before_selecting_contact(self):
+        started = threading.Event()
+        def offline():
+            started.set()
+            return {'mode': 'plugin', 'online': False}
+        with patch('web_app.QCE') as client, patch('desktop_exporters.local_port_open',return_value=True):
+            client.return_value.health.side_effect=offline
+            self.post('component', {'action':'prepare-qq', 'token':'mock'})
+            self.assertTrue(started.wait(3))
+            self.post('stop', {})
+            state = self.done('stopped')
+            self.assertEqual(state['sessions'], [])
+            self.assertEqual(state['connection'], '已停止连接')
+            client.return_value.sessions.assert_not_called()
+
     def test_local_qq_session_dates_export_and_csv(self):
         calls = []
         class FakeQCE(BaseHTTPRequestHandler):
@@ -77,7 +92,13 @@ class ExportFlowTests(unittest.TestCase):
                 base = {'address': 'http://127.0.0.1:' + str(local.server_port), 'token': 'test-only'}
                 self.post('component', dict(base, action='prepare-qq'))
                 state = self.done('connected')
-                self.assertEqual(state['sessions'], [{'index': 0, 'name': '示例乙', 'kind': '私聊'}])
+                self.assertEqual(len(state['sessions']), 1)
+                selected, = state['sessions']
+                self.assertEqual((selected['index'], selected['name'], selected['kind']), (0, '示例乙','私聊'))
+                self.assertTrue(selected['key'])
+                self.post('start', dict(base,platform='QQ',mode='direct',session=0,
+                                        sessionKey='stale',output=str(self.root)),400)
+                base['sessionKey'] = selected['key']
                 self.post('start', dict(base, platform='QQ', mode='direct', session=0, messagesOnly=True,
                                         reportFlow={'mode':'local','relationship':'mentor'},
                                         begin='2026-10-01', end='2026-10-01', output=str(self.root)))

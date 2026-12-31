@@ -5,6 +5,8 @@ is a property of the wording, never a label for either person or a score.
 """
 import re
 
+from message_context import UNRESOLVED, clauses
+
 
 _LABELS = ("positive", "negative", "mixed", "unmarked")
 _RULES = ("negation", "intensified", "softened", "contrast", "emoji", "uncertain")
@@ -32,27 +34,37 @@ _POS = frozenset(_POSITIVE + _EMOJI_POS)
 _WORDS = _POS.union(_NEGATIVE, _EMOJI_NEG)
 # Match longer phrases first (放心不下 before 放心). Single-character 烦 and 累
 # require additional context to avoid e.g. 麻烦你, 不厌其烦, 累计.
-_CUE = re.compile("|".join(map(re.escape, sorted(_WORDS, key=lambda s: (-len(s), s))))
+_CUE = re.compile(UNRESOLVED + "|" + "|".join(map(re.escape, sorted(_WORDS, key=lambda s: (-len(s), s))))
                   + r"|(?:(?<![麻耐其])烦|累)(?=$|[了死坏透啊呀得]|[^\w]|但|却|可是|不过)")
-_QUOTE = re.compile(r'“[^“”\n]*”|「[^「」\n]*」|‘[^‘’\n]*’|"[^"\n]*"|^>[^\n]*', re.M)
-_BOUNDARY = re.compile(r"[，,。.!！?？；;：:\r\n…]+|(?P<contrast>(?<!不)但是?|然而|可是|不过|却)")
-_UNCERTAIN = re.compile(
-    r"^(?:听说|據說|据说|你说|他说|她说|假如|如果|要是|万一)|(?:吗|嗎|么|嘛|呢)$"
-    r"|是不是|会不会|有没有|是.{1,12}还是|呵呵|你可真|真有你的|才怪|个鬼|个屁|🙃|\[狗头\]"
+_UNCERTAIN = re.compile(r"不一定|不见得|说不准|不确定|没说|不是说|并非说|不能说|是否")
+_COMFORT = re.compile(
+    r"(?:(?:不要|(?<!特)别|不用|无需|不必|没必要|不需要)(?:再|总是|一直|那么|这么)?"
+    r"(?:让(?:我|你|自己)|[为替].{1,6})?|不想让?你|不要让你|不希望你|"
+    r"(?:知道|理解|明白|懂得|能懂|担心|希望|祝|愿)你(?:的|也|会|能|可以|别|不要|不再|早点)?|"
+    r"(?:他|她|对方|你)(?:可能|应该|一定|也|会|看起来|好像))$"
 )
-_COMFORT = re.compile(r"(?:不要|(?<!特)别|不用|无需|不必|别再|不想让?你|不要让你|不希望你)$")
+_OTHER_STATE = re.compile(r"(?<![替为让使令])(?:他|她|你|您|对方)(?:现在|今天|刚才|其实|已经|还|的)?$")
+_STATES = frozenset(
+    "开心 高兴 难过 伤心 生气 委屈 紧张 害怕 焦虑 难受 失望 担心 疲惫 着急 累 烦 "
+    "失落 痛苦 低落 难熬 感动 激动 满意 疲倦 愤怒 心碎 轻松 沮丧 孤独".split()
+)
 _SUPERLATIVE = re.compile(r"(?:从来?|以前|之前)(?:都)?(?:没有?|未)(?:[这那]么|如此)$")
-_NEGATE = re.compile(r"(?:没有|沒有|并非|不是|不再|不会|不能|不够|不觉得|不|沒|没|未)$")
+_NEGATE = re.compile(
+    r"(?:(?:没有?|沒有?|并非|不是|不再|不会|不能|不够|不算|不|未)(?:觉得|感到|感覺|感觉)?|"
+    r"谈不上|说不上|称不上|算不上|不至于)$"
+)
 _STRONG = re.compile(r"(?:特别|非常|十分|格外|超级|真的|一点也|一点都|好|太|很|超|真|挺)$")
 _MILD = re.compile(r"(?:有一点|有点儿?|有些|稍微|稍稍|一点点|一点|不太|不怎么|没有?[那这]么)$")
 
 
-def _polarity(prefix, cue, rules):
+def _polarity(prefix, cue, suffix, rules):
     """Match adjacent modifiers within a short window, never across clauses."""
     positive = cue in _POS
     if cue in _EMOJI:
         rules.add("emoji")
-    negations = 0
+    negations = int(suffix.startswith(("不起来", "不起來", "不了")))
+    if negations:
+        rules.add("negation")
     for _ in range(4):
         if _SUPERLATIVE.search(prefix):
             rules.add("intensified")
@@ -79,7 +91,7 @@ def _polarity(prefix, cue, rules):
         prefix = prefix[:modifier.start()].rstrip()
     # Denial of distress doesn't establish joy. Also abstain on a double
     # negative, where an automatic inversion could overstate commitment.
-    if negations > 1 or (negations and not positive):
+    if negations > 1 or (negations and not positive) or (cue in _STATES and _OTHER_STATE.search(prefix)):
         rules.add("uncertain")
         return None
     return "positive" if positive and not negations else "negative"
@@ -90,28 +102,21 @@ def _classify(text):
         return "unmarked", ()
     rules, labels = set(), set()
 
-    def omit_quote(match):
-        if _CUE.search(match[0]):
+    def omit_quote(quoted):
+        if _CUE.search(quoted):
             rules.add("uncertain")
-        return " "
 
-    text = _QUOTE.sub(omit_quote, text)
-    start = 0
-    # The trailing separator lets us process the last clause in this loop.
-    for boundary in _BOUNDARY.finditer(text + "。"):
-        clause = text[start:boundary.start()].strip()
-        start = boundary.end()
-        if boundary["contrast"]:
+    for part in clauses(text, omit_quote):
+        clause = part.text
+        if part.contrast:
             rules.add("contrast")
-        if not clause:
-            continue
-        ambiguous = "?" in boundary[0] or "？" in boundary[0] or _UNCERTAIN.search(clause)
+        ambiguous = part.question or part.indirect or part.conditional or _UNCERTAIN.search(clause)
         for match in _CUE.finditer(clause):
             if ambiguous:
                 rules.add("uncertain")
                 break
             prefix = clause[max(0, match.start() - 12):match.start()].rstrip()
-            polarity = _polarity(prefix, match[0], rules)
+            polarity = _polarity(prefix, match[0], clause[match.end():match.end() + 3], rules)
             if polarity:
                 labels.add(polarity)
     return ("mixed" if len(labels) == 2 else next(iter(labels), "unmarked")), rules
@@ -173,9 +178,9 @@ def analyze_sentiment(sample, people, *, check_cancel=None):
         evidence[label] = ids[:3]
     return {
         **overall, "bySender": by_sender, "monthly": _calendar(months),
-        "evidenceIds": evidence, "ruleCounts": rules, "version": "zh-rules-1",
-        "method": "对脱敏文字分句，匹配中文词组和表情。否定正向词计为负向，否定负向词和双重否定暂不定向。"
-                  "保留转折前后的线索，正负并存计为混合。程度词单独计数。",
+        "evidenceIds": evidence, "ruleCounts": rules, "version": "zh-rules-2",
+        "method": "对脱敏文字分句，识别中文词组、表情和相邻否定。疑问、转述、安慰或反讽语境中的可疑线索暂不定向。"
+                  "正负线索并存计为混合。负向线索也可能描述事情进展，不能据此判断人的情绪。",
         "limitations": [
             "未标记包括没有命中和语境不确定的消息，不能视作情绪中性。",
             "疑问、引用及部分否定表达会被保留为不确定线索。反讽、方言、表情歧义和转写错误仍可能造成误判。",

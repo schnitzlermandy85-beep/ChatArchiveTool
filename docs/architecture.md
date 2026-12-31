@@ -1,6 +1,6 @@
 # 项目结构与扩展入口
 
-v0.4.0 先区分「打开已有档案」和「把来源文件保存为档案」。前者进入双人分析检查，后者可在保存成功后自动生成双人或群聊报告。两条路径共用报告发布和历史管理，原始档案与报告分别保存。
+v0.5.0 沿用「打开已有档案」和「把来源保存为档案」两条路径。已有档案进入双人分析检查或群聊离线统计。新来源可从客户端、导出目录或单个文件选择，先保存再分析。各入口共用报告发布和本机历史，原始档案与报告分别保存。
 
 | 文件／目录 | 职责 |
 | --- | --- |
@@ -11,6 +11,10 @@ v0.4.0 先区分「打开已有档案」和「把来源文件保存为档案」�
 | `native/mac_launcher.swift` · `native/mac_window.swift` | AppKit 协调进程生命周期，WebKit 负责窗口、菜单、文件选择与受限跳转 |
 | `native/wechat_share/ShareViewController.swift` · `native_share.py` | 可选的 Mac 微信分享扩展、用户选择保存 ZIP、交给主窗口打开 |
 | `file_intake.py` · `web/intake.js` | 接收本机路径或浏览器拖入的单个文件，判断来源、暂存和分派 |
+| `session_workspace.py` · `web/sessions.js` | 分派客户端选择、目录搜索、选段确认和待办恢复 |
+| `mac_sessions.py` · `native/mac_sessions.swift` · `native/mac_sessions_core.swift` | 按请求检查辅助功能权限、列出可读会话、核对选中的窗口和可见消息 |
+| `local_sessions.py` · `qq_sessions.py` · `web/qq-sessions.js` | 有界扫描导出目录，合并本机 QCE 的好友、群聊与最近会话，筛选与搜索 |
+| `pending_report.py` | 仅在选择本人步骤保存一条本机待办，恢复时复核已保存档案 |
 | `web/workspace.js` · `web/app.js` | 路由、主题、弹窗及导出工作流 |
 | `web/onboarding.js` · `web/onboarding.css` | 首次启动判断、三步交互练习、离线动画与减少动态效果适配 |
 | `web/export.js` · `web/import.js` | 按平台选择导出入口，隔离来源路径，核对微信私聊昵称或群聊来源 |
@@ -24,13 +28,13 @@ v0.4.0 先区分「打开已有档案」和「把来源文件保存为档案」�
 | `desktop_exporters.py`、`mac_wechat.py` | QCE 组件管理与启动；Mac 微信官方导出能力状态（旧读取实现仅保留为历史源码） |
 | `analysis_input.py` | 统一档案与 QCE 消息读取、分块校验、群聊信号、本人标记冲突与明确回复目标 |
 | `relationship.py` | 身份、日期、脱敏、任务编排、分批及兼容接口传输 |
-| `local_analysis.py` · `sentiment.py` | 会话、联合时间矩阵、离线回顾、语气规则与分人分月计数 |
+| `local_analysis.py` · `sentiment.py` · `message_context.py` | 会话、联合时间矩阵、离线回顾、分句语境规则与分人分月计数 |
 | `analysis_prompts.py` · `analysis_response.py` | 各轮提示、长度契约、结构、引用继承与回显检查 |
 | `psychology_frameworks.py` | 按视角装配主辅理论、八维定义、固定推断要求 |
 | `psychology_references.py` | 已核验的理论来源白名单 |
 | `report_public.py` | HTML 和 JSON 共用的嵌套字段白名单与文献注册表 |
 | `group_report.py` · `web/group-report.css` | 群聊判定、匿名成员统计、明确回复网络及独立的报告输出白名单 |
-| `evidence.py` · `web/evidence.js` | 当前双人报告的脱敏会话片段与临时回看窗口 |
+| `evidence.py` · `web/evidence.js` | 当前双人报告的脱敏会话片段与临时回看窗口。复核标记只在页面内存保存观察序号与选择值 |
 | `report_history.py` · `web/history.js` | 本机历史索引、报告校验与回看、单份或两份报告的月度对比 |
 | `relationship_report.py` · `report_figures.py` · `report_monthly.py` | 中文论文排版、聚合图表、日历、跨月分组 |
 | `web/report.css` · `web/report.js` | 写入报告的屏幕和打印样式、键盘读图与打印控件 |
@@ -45,9 +49,12 @@ v0.4.0 先区分「打开已有档案」和「把来源文件保存为档案」�
 ```mermaid
 flowchart TD
     A[本机文件或目录] --> B[识别来源]
-    B -->|已有统一档案| C[手动双人分析检查]
+    B -->|已有统一档案| C[核对档案和会话类型]
+    C -->|明确标记群聊| J[匿名群聊统计]
     B -->|微信或 QQ 导出| D[核对来源与导入选项]
     E[本机 QCE 或 Windows 微信组件] --> F[保存统一档案]
+    W[Mac 客户端窗口] --> V[核对可见选段及身份或群聊来源]
+    V --> F
     D --> F
     G[已核对的截图] --> F
     F -->|只归档| H[浏览或另存]
@@ -57,7 +64,7 @@ flowchart TD
     I -->|不符合条件| H
     K --> L[本机双人统计与情感线索]
     C -->|身份和日期核对通过| L
-    C -->|手动选择 AI| M[预览脱敏批次并确认发送]
+    C -->|双人手动选择 AI| M[预览脱敏批次并确认发送]
     M --> N[分批分析与分层综合校验]
     N -->|失败| L
     J --> P[发布 HTML 和汇总 JSON]
@@ -71,16 +78,24 @@ flowchart TD
 - Mac 窗口把打开或拖入的本机路径作为结构化参数交给 `window.receiveChatFile`。文件选择器也使用原始路径。`POST /api/intake/inspect` 检查本机路径、文件头、清单或目录结构，返回 `path`、`name`、`platform`、`kind`。识别结果只决定下一屏，实际导入器仍要校验完整内容。
 - 普通浏览器拖入文件时，`POST /api/intake/upload` 通过环回地址接收单个非空 JSON、JSONL、TXT 或 ZIP，最大 256 MiB。文件名经 `X-File-Name` 传递，正文为二进制。此方式只复制所选文件。涉及相邻附件、分块或大文件时使用本机选择器选择原文件或目录。
 - `archive` 进入手动分析页，切到离线模式并重新检查档案。`qq`、`wechat-json` 和 `wechat-native` 进入导入表单。来源不明确时由用户核对平台。打开文件本身不会发送给 AI，也不会直接创建报告。
+- `POST /api/sessions/folder` 在用户指定的具体导出目录下搜索，跳过隐藏项、链接及常见数据库、媒体和报告子目录。扫描最多下探 6 层、访问 5,000 项、核对 512 个候选来源，最多列出 200 个会话。分块清单优先于独立 JSONL。`sessions/resolve` 按本次列表 ID 复核文件状态，选择后复用文件入口。来源变化时需要重新扫描。
+
+### Mac 微信和 QQ 可见选段
+
+1. `POST /api/sessions/status` 检查目标客户端与辅助功能授权。用户点击授权时才调用 `sessions/request`。列表和正文读取要求客户端已登录、主窗口可见并提供可识别的辅助功能信息。源码构建入口为 `scripts/build_mac_sessions.py`。
+2. `sessions/list` 返回当前平台的会话候选和临时 ID。用户点选后，`sessions/read` 请求辅助进程切换到所选会话。通过核对的文字暂留服务进程，页面只拿到本次选择凭据、会话名、数量及核对身份所需的昵称等信息。客户端选择有效期为 10 分钟，关闭或重新列出会话时可清除。
+3. `sessions/export` 以本次凭据取回选段。私聊提交本人序号，群聊单独确认。页面不能传入消息正文或 AI 配置。保存时标明 `historyCompleteness=visible_messages_only`，`skippedRows` 记录采集阶段无法核对的条目数，不并入档案消息量。所有记录都有秒精度时保留秒，否则按分钟处理。原始附件不在采集范围内。
+4. 双人报告要求私聊标记、分析资格及 `identitySource=user_confirmed_display_name`。只纳入时间有效的消息。双人离线报告、AI 预览与报告均注明样本范围和时间精度。群聊选段须有明确的群聊标记，不能把未确认的选段当作群聊。
 
 ### 来源适配
 
 | 来源 | 归档与校验 |
 | --- | --- |
-| QQ 直接导出 | `core.QCE` 只连接本机 HTTP 服务，禁用代理和重定向。会话列表中的群聊标记随导出传入。默认请求 JSON 与媒体 ZIP，`messagesOnly: true` 只创建 JSON 任务并跳过媒体下载。 |
+| QQ 独立服务导出 | `core.QCE` 只连接本机 HTTP 服务，禁用代理和重定向。`qq_sessions.py` 合并分页好友、群聊和最近会话，按最近活动排序。页面提交会话序号和本次连接的 `sessionKey`，服务端核对后使用原会话标识。默认请求 JSON 与媒体 ZIP，`messagesOnly: true` 只创建 JSON 任务。 |
 | 已有 QQ 导出 | 没有媒体包时，`qq_messages.bundle_messages` 复用 `analysis_input.iter_analysis_input` 读取 QCE JSON、JSONL、分块目录或受支持的消息 ZIP，标明 `mediaProvided=false`。另有媒体 ZIP 时，由 `core.bundle` 校验媒体并关联消息，按选项进行本机语音转写。 |
-| 微信结构化导出 | `wechat_adapter.bundle_wechat` 解析支持的 JSON 或含 `chat_full_parsed.json` 的目录。直接读取仅在 Windows 通过可选组件和独立进程运行。Mac 使用已有导出、合并转发或截图。 |
+| 微信结构化导出 | `wechat_adapter.bundle_wechat` 解析支持的 JSON 或含 `chat_full_parsed.json` 的目录。Windows 可选组件使用独立进程。Mac 的窗口可见选段、已有导出、合并转发和截图各有独立入口。 |
 | 微信合并转发 | `wechat_native.py` 接受符合微信原生格式的 TXT、ZIP 或解压目录。Mac 分享扩展可先将 ZIP 保存到用户选定的位置，再交给主窗口核对。选段按分钟记录时间，标注 `selected_messages_only`。 |
-| 截图 | 支持 OCR 组件的 Mac 在本机识别。用户核对文字、发送者、时间与重复消息后再保存，标注 `screenshots_only`。发送者或时间未补全时只归档，截图不进入自动群聊分支。 |
+| 截图 | 支持 OCR 组件的 Mac 在本机识别。用户可另行触发 `POST /api/screenshots/capture`。后端仅接受当前草稿标记，`mac_capture.py` 调用系统交互框选，取消不改变本批，成功后复用原有 OCR 上传与校验流程。用户核对文字、发送者、时间与重复消息后再保存，标注 `screenshots_only`。发送者或时间未补全时只归档，截图不进入自动群聊分支。 |
 
 `core.save_archive` 生成 `manifest.json`、`messages.jsonl`、`media-manifest.json`、`analysis.txt`、浏览分块和 `index.html`。档案包含聊天内容，可能还保留来源文件、截图和媒体。`POST /api/archive/save-text` 只对当前成功保存的档案另存 TXT 或 CSV，校验格式和写入期间的来源一致性。
 
@@ -111,13 +126,18 @@ flowchart TD
 
 1. `archiving → inspecting`。先保存档案。每次成功保存都产生新的 `archiveRevision`，即使目录相同也重置旧报告入口、证据和预览。`report_flow.ExportReport` 记录消息与清单文件的设备、文件标识、大小和修改时间，恢复任务和发布前复核。
 2. **群聊分支**。启用 `includeGroups` 时先检查群聊，再判断双人分析资格。明确的群聊信号优先，即使所选时段只有两人发言。普通来源会结合会话元数据、消息标记与可区分发言者数量，旧档案缺少标记时再检查消息。微信原生选段依赖明确的群聊确认。群聊不调用双人心理框架或在线 AI。
-3. **双人分支**。`relationship.prepare_analysis` 要求恰有两位可识别参与者、无群聊信号和未解析发送者，所选日期内有双方的有效消息及可分析文字。本人标记冲突时撤销自动认定。自动任务无法唯一确定本人时进入 `identity`。界面用任务 ID 和候选序号调用 `POST /api/report-flow/resume`，服务端校验任务、当前档案与文件状态。刷新页面可继续，同一进程结束后需重新分析。手动页面通过 `/api/analysis/inspect` 读取候选人，再携带 `selfId` 预览。
+3. **双人分支**。`relationship.prepare_analysis` 要求恰有两位可识别参与者、无群聊信号和未解析发送者，所选日期内有双方的有效消息及可分析文字。本人标记冲突时撤销自动认定。自动任务无法唯一确定本人时进入 `identity`。界面用任务 ID 和候选序号调用 `POST /api/report-flow/resume`，服务端校验任务、当前档案与文件状态。刷新页面可继续。跨进程恢复需要先显式保存待办。手动页面通过 `/api/analysis/inspect` 读取候选人，再携带 `selfId` 预览。
 4. `analyzing → writing → complete`。双人和群聊共用 `Controller.generate_report` 发布流程。HTML 与 JSON 在目标磁盘暂存，检查取消和自动任务的档案状态后，整目录重命名至 `relationship-reports/YYYYMMDD-HHMMSS-xxxxxx/`。默认在档案目录或来源文件所在目录发布。直接分析浏览器暂存档案时，改用数据目录下的 `exports/imported-reports`。内置教程示例写入 `exports/synthetic-chat`，不登记到历史。
 5. **分支结束**。不满足双人条件可进入 `archive_only`。自动分析被取消时进入 `stopped`，生成异常进入 `failed`。这些状态均保留已经保存的档案。历史登记失败只提示用户通过报告文件夹查看，已发布文件仍然有效。
+
+### 待办恢复
+
+`GET /api/pending` 返回待办摘要。只有已保存双人档案且等待确认本人的导出任务能通过 `POST /api/pending/save` 保存。新记录覆盖旧待办。`pending/restore` 复核档案路径、固定文件、内容指纹和消息数，重新运行本地分析准备以重建候选人。恢复会清除上一任务的 AI 预览，停在选人步骤。本人选择提交后清除对应待办，`pending/clear` 可手动移除。两者均不删除原档案。
 
 ### 双人统计与 AI
 
 - `local_analysis.py` 按北京时间生成周一至周日、0 至 23 时的联合计数矩阵。旧报告只有单维统计时，按已有数据呈现。`sentiment.py` 按有效文字消息统计正向、负向、混合、未标记，规则特征可在同一消息中多次命中。未标记不能视作中性。
+- `message_context.py` 提供引文、转述、提问、条件和疑似反讽的分句信息。同事视角区分第一人称接手与分派、请求等句式，不能据此认定任务已完成。参见[语境对照检查](context-validation.md)。
 - `POST /api/analysis/prepare` 在显式离线模式下跳过 AI 分批，只向页面返回预览句柄和覆盖信息。离线句柄不能用于 AI 发送。
 - 手动 AI 预览绑定规范化后的接口地址和模型。界面修改选择或参数会清除预览与同意状态。`POST /api/analysis/start` 需要匹配的预览和明确同意，密钥在实际调用时提交。预览有效期为 15 分钟，状态轮询回收过期预览，成功提交后不能重用。
 - 各批次与中间、最终综合使用同一关系框架，校验结构、理论标识和引用继承。调用失败时注明完成情况并回退本地统计。`report_public.py` 投影双人报告字段，`report.html` 与 `report-data.json` 不写入消息数组和证据索引。模型解释和用户补充要求仍可能涉及隐私，分享前应检查。
@@ -137,13 +157,16 @@ flowchart TD
 | 浏览器拖入的文件 | `FileIntake` 在临时目录中隔离每次接收，最多保留最近两次成功接收的文件。接收失败清理该次副本，服务正常关闭清理暂存。通过路径选择的原文件不受影响。 |
 | 当前双人报告的证据 | `EvidenceIndex` 仅在开启脱敏且有有效引用时，从已按日期筛选的消息构建。每个观察或人物描述最多展示 4 处引用，每处向前、向后各取至多 2 条，不跨越 30 分钟以上的间隔，每条最多 360 字符。仅保留在当前进程内存。 |
 | 证据窗口 | `POST /api/analysis/evidence` 要求服务空闲且 `id` 与当前 `evidenceId` 匹配。关闭弹窗、页面隐藏或切换结果时清理页面片段。成功选择新档案、开始新的手动分析或退出进程后，旧证据失效。历史回看不会恢复证据。 |
-| 本机历史 | `report-history.local.json` 仅保存随机 ID、白名单摘要、报告位置和两个文件的大小与 SHA-256 摘要。`report-history.local.key` 是随机生成的本机索引校验密钥，用于 HMAC 校验。两者默认持久化。索引包含本机路径，应作为私有数据保管。 |
+| 本机待办 | `pending-report.local.json` 保存一条档案路径、关系视角、可选角色、条数、时间和校验信息。候选人列表、聊天正文和 AI 授权不写入待办。 |
+| 本机历史 | `report-history.local.json` 保存随机 ID、白名单摘要、可选本机别名、报告位置和两个文件的大小与 SHA-256 摘要。`report-history.local.key` 是随机生成的本机索引校验密钥，用于 HMAC 校验。两者默认持久化。索引包含本机路径，应作为私有数据保管。 |
 | 档案与报告 | 保存在本机，独立于临时文件、内存证据与历史索引。移除一条历史记录或清空历史均不删除档案、报告或另存的副本。清空历史同时删除索引和其校验密钥。 |
 
 ### 历史回看与月度对比
 
 - `GET /api/history` 按生成时间倒序返回摘要与文件可用状态，不公开路径。`GET /history/{id}/report.html` 需要本次会话 Cookie，只返回已登记报告的 HTML。读取前校验索引、目录命名、符号链接和两个文件的内容摘要。文件移走或被修改后拒绝回看和对比。
+- `POST /api/history/alias` 接收 `id` 和 `alias`。本机别名最多 40 个单行可见字符，空字符串清除别名。只更新历史索引，保留原报告中的称呼与关系标记。
 - `POST /api/history/compare` 接收 `id` 和可选的 `otherId`。从各自的 `report-data.json` 读取实际月度统计，按月份升序返回 `series` 与 `limitations`。只列出有消息的月份，缺月不补零。文字情感缺失时 `textCount` 与 `counts` 为 `null`，分母为零时不计算比例。不同报告不合并计数，也不匹配成员身份。
+- 月度 `activeDays` 在双人报告中从 `dailyCounts` 归集并核对总量，群聊报告由 `monthlyCounts` 提供。旧报告缺少可靠数据时返回空值。对比同时给出来源平台和覆盖范围，两份报告的 `overlap` 只比较样本首尾日期，不核验消息是否重复。
 - `POST /api/history/forget` 按 ID 移除记录，`POST /api/history/clear` 清空索引。历史界面只操作登记记录，无需向服务端提交本机路径。
 
 ## 运行环境与扩展

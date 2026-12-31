@@ -103,6 +103,18 @@ def _identity(sender):
     return None
 
 
+def _visible_time(message, precision):
+    """Never promote a date heading or an unknown epoch placeholder to a message time."""
+    stamp = message.get("time")
+    if isinstance(stamp, str) and not re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", stamp.strip()):
+        message = {"timestamp": message.get("timestamp")}
+    when = _parse_time(message)
+    if when is None or not 1990 <= when.year <= 2100:
+        return None
+    # Some clients populate seconds even though the visible label has minutes.
+    return when.replace(microsecond=0) if precision == "second" else when.replace(second=0, microsecond=0)
+
+
 def _load_archive(path, stop=None):
     source, input_messages, input_metadata = iter_analysis_input(path)
     records, participants, seen = [], {}, set()
@@ -115,7 +127,8 @@ def _load_archive(path, stop=None):
     chat_type = chat.get("type", chat.get("chatType"))
     quality["isGroup"] = str(chat_type).strip().lower() in ("group", "groupchat", "group_chat", "2", "群聊", "群")
     quality["historyCompleteness"] = input_metadata.get("historyCompleteness", "unknown")
-    for key in ("identitySource", "timestampPrecision", "mediaProvided"):
+    visible = quality["historyCompleteness"] == "visible_messages_only"
+    for key in ("identitySource", "timestampPrecision", "mediaProvided", "skippedRows", "analysisEligible"):
         if key in input_metadata:
             quality[key] = input_metadata[key]
     for line_number, raw in enumerate(input_messages, 1):
@@ -146,7 +159,7 @@ def _load_archive(path, stop=None):
         person["count"] += 1
         if sender.get("isSelf") is True:
             person["isSelf"] = True
-        value = _parse_time(raw)
+        value = _visible_time(raw, quality["timestampPrecision"]) if visible else _parse_time(raw)
         if value is None:
             quality["invalidTimes"] += 1
             continue
@@ -316,6 +329,9 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
     direction = selected_self_role(relationship, options.get("selfRole", ""))
     role_fields = direction.fields() if direction else {}
     source, records, original_people, quality = _load_archive(path, stop)
+    visible = quality["historyCompleteness"] == "visible_messages_only"
+    if visible and not quality.get("analysisEligible"):
+        raise ValueError("请在 Mac 客户端可见选段中核对双方显示昵称并确认双人私聊，再生成报告。")
     if quality["historyCompleteness"] == "screenshots_only" and quality["invalidTimes"]:
         raise ValueError("截图档案有未知时间，请先核对并补充完整时间后再分析；仍可打开档案浏览。")
     if quality["unresolvedSenders"]:
@@ -337,7 +353,7 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
     self_id = options.get("selfId")
     if self_id is None:
         selves = [person["id"] for person in original_people if person["isSelf"]]
-        if (require_identity or direction) and len(selves) != 1:
+        if (require_identity or direction or visible) and len(selves) != 1:
             raise IdentityRequired(original_people)
         self_id = selves[0] if len(selves) == 1 else original_people[0]["id"]
     self_id = str(self_id)
@@ -403,6 +419,10 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
                "context": "全部有效文字按时间顺序分批，每条完整消息恰好进入一个原文批次；媒体没有文字时只作本地统计。",
                "limitations": ["仅含导出记录，不代表线下互动或完整关系。", "语音文字可能包含转写错误，附件内容没有提供。",
                                *archive_limitations(quality)]}
+    if visible:
+        precision = "秒" if quality["timestampPrecision"] == "second" else "分钟"
+        payload_base["context"] = ("仅覆盖 Mac 客户端可见选段中时间有效的文字，按时间顺序分批。"
+                                   f"分析时注明选段范围和{precision}精度，不推测缺失对话或实际回复速度。")
     batches, planning_error = _plan_batches(sample, payload_base, custom_prompt, max_chars, framework_profile)
     sample_people = {message["participantId"] for message in sample}
     if sample_people != {person["id"] for person in people} and not planning_error:

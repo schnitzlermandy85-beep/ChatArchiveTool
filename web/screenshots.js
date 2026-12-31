@@ -9,8 +9,8 @@
  function busy(value){draft.busy=value;screenshotPending=value;refreshReadiness();document.querySelectorAll('#screenshots-view button,#screenshots-view input,#screenshots-view select,#screenshots-view textarea').forEach(n=>n.disabled=value);e('recognize').disabled=value||!draft.available||!e('files').files.length;}
  function fail(error){e('status').textContent=error.message;toast(error.message);}
  function draw(){const c=e('canvas'),ctx=c.getContext('2d');if(!draft.picture)return;ctx.clearRect(0,0,c.width,c.height);ctx.drawImage(draft.picture,0,0,c.width,c.height);if(draft.selection){const [x,y,w,h]=draft.selection;ctx.strokeStyle='#dd5a37';ctx.lineWidth=Math.max(2,c.width/250);ctx.strokeRect(x*c.width,y*c.height,w*c.width,h*c.height);}}
- function preview(){draft.selection=null;const image=new Image();draft.picture=null;image.onload=()=>{draft.picture=image;e('canvas').width=image.width;e('canvas').height=image.height;draw();};image.src='data:image/png;base64,'+current().preview;}
- function pages(){e('page').replaceChildren();draft.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=`${i+1}. ${p.name}`;e('page').append(o);});e('page').value=draft.active;e('earlier').disabled=draft.active===0;e('later').disabled=draft.active===draft.pages.length-1;}
+ function preview(){draft.selection=null;const image=new Image();draft.picture=null;const page=current(); image.onload=()=>{if(current()!==page)return;draft.picture=image;e('canvas').width=image.width;e('canvas').height=image.height;draw();};image.src='data:image/png;base64,'+current().preview;}
+ function pages(){e('discard').hidden=!draft.pages.length;e('capture').textContent=draft.pages.length?'再框选一张':'框选聊天区域';e('page').replaceChildren();draft.pages.forEach((p,i)=>{const o=document.createElement('option');o.value=i;o.textContent=`${i+1}. ${p.name}`;e('page').append(o);});e('page').value=draft.active;e('earlier').disabled=draft.active===0;e('later').disabled=draft.active===draft.pages.length-1;}
  function inputLabel(label,control){const el=document.createElement('label');el.textContent=label;el.append(control);return el;}
  function select(options,value,fn){const s=document.createElement('select');for(const [v,t] of options){const o=document.createElement('option');o.value=v;o.textContent=t;s.append(o);}s.value=value;s.onchange=()=>{fn(s.value);changed();};return s;}
  function renderRows(){const holder=e('rows');holder.replaceChildren();const page=current();if(!page)return;page.rows.forEach((row,i)=>{
@@ -32,6 +32,49 @@
  e('help').onclick=()=>openHelp('screenshots');
  e('files').onchange=()=>{e('recognize').disabled=!draft.available||!e('files').files.length;e('status').textContent=`已选择 ${e('files').files.length} 张；点击识别后替换上一批未保存结果。`;};
  ['name','self','other','output'].forEach(id=>e(id).oninput=changed);
+ e('platform').onchange=changed;
+ window.reviewWindowShots=(source)=>{
+  showView('screenshots');
+  if(!draft.pages.length){
+   e('platform').value=source;
+   e('output').value=$('output').value;
+   e('role').value=$('flow-role').value;
+   setSelfRole('shot',selectedSelfRole('flow'));
+  }else toast('已有截图草稿。切换聊天前请先保存或清除本批。');
+  e('capture').focus();
+ };
+ e('discard').onclick=async()=>{
+  if(workspaceBusy()||!confirm('清除本批待核对的截图和文字？已导出的档案会保留。'))return;
+  busy(true);
+  try{
+   draft.generation=(await api('screenshots/reset',{})).generation;
+   draft.pages=[];draft.active=0;draft.picture=draft.selection=null;
+   changed();e('files').value='';e('canvas').width=0;e('review').hidden=true;pages();renderRows();
+   e('status').textContent='本批待核对的截图已清除。';
+  }catch(error){fail(error);}finally{busy(false);}
+ };
+ e('capture').onclick=async()=>{
+  if(workspaceBusy()||!draft.available)return;
+  if(draft.pages.length>=30)return toast('本批已满，请先保存并清除当前草稿。');
+  busy(true);
+  e('status').textContent='拖动框选聊天气泡，按 Esc 取消。框选后在本机识别。';
+  try{
+   if(!draft.generation)draft.generation=(await api('screenshots/reset',{})).generation;
+   const result=await api('screenshots/capture',{generation:draft.generation});
+   if(result.cancelled){
+    e('status').textContent='未添加截图。可以重新框选，或选择已有图片。';
+    return;
+   }
+   changed();
+   draft.active=draft.pages.length;
+   draft.pages.push({...result,name:'手动框选 '+(draft.active+1)});
+   e('review').hidden=false;
+   preview();renderRows();
+   e('status').textContent='本批已有 '+draft.pages.length+' 张。请核对每条记录的双方身份与时间。';
+   e('review').scrollIntoView({block:'start',behavior:scrollBehavior()});
+  }catch(error){fail(error);}
+  finally{busy(false);pages();}
+ };
  e('recognize').onclick=async()=>{
   if(draft.busy)return;
   const files=[...e('files').files].sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}));
@@ -48,7 +91,7 @@
    }
    e('status').textContent=`已识别 ${draft.pages.length} 张，请核对下方记录。内容尚未保存为档案。`;
   }catch(error){fail(error);}finally{
-   busy(false);if(draft.pages.length){draft.active=0;e('review').hidden=false;pages();preview();renderRows();}
+   busy(false);if(!draft.pages.length)pages();if(draft.pages.length){draft.active=0;e('review').hidden=false;pages();preview();renderRows();}
   }
  };
  e('page').onchange=()=>{draft.active=Number(e('page').value);pages();preview();renderRows();};
@@ -87,7 +130,7 @@
    const automatic=e('auto').checked;
    const selfRole=selectedSelfRole('shot');
    const options=automatic?{reportFlow:{mode:'local',relationship:e('role').value,...(selfRole?{selfRole}:{})}}:{};
-   const result=await api('screenshots/export',{...options,generation:draft.generation,order:draft.pages.map(p=>p.id),rows,reviewed:true,output:e('output').value,name:e('name').value,selfName:e('self').value,otherName:e('other').value});
+   const result=await api('screenshots/export',{...options,generation:draft.generation,order:draft.pages.map(p=>p.id),rows,reviewed:true,platform:e('platform').value,output:e('output').value,name:e('name').value,selfName:e('self').value,otherName:e('other').value});
    e('result').textContent=`已保存 ${result.summary.messageCount} 条记录。${result.summary.unknownTimeCount} 条时间未知，${result.summary.unresolvedSenderCount} 条发送者未知。位置：${result.path}`;
    renderState(await api('state'));
    e('result-actions').hidden=false;
@@ -100,5 +143,5 @@
  };
  e('open').onclick=openArchive;e('folder').onclick=()=>action('open-folder');
  window.addEventListener('beforeunload',event=>{if(draft.busy){event.preventDefault();event.returnValue='';}});
- api('config').then(c=>{draft.available=!!c.screenshotAvailable;e('capability').textContent=draft.available?'Apple Vision 已就绪，无需下载模型或填写 API。':'此版本没有可用的 Mac 本地识别组件，请使用包含截图识别的 Mac 安装包。';e('output').value=c.output;e('recognize').disabled=!draft.available||!e('files').files.length;}).catch(fail);
+ appConfig.then(c=>{draft.available=!!c.screenshotAvailable;e('region').hidden=!draft.available;e('capability').textContent=draft.available?'Apple Vision 已就绪，无需下载模型或填写 API。':'此版本没有可用的 Mac 本地识别组件，请使用包含截图识别的 Mac 安装包。';e('output').value=c.output;e('recognize').disabled=!draft.available||!e('files').files.length;}).catch(fail);
 })();

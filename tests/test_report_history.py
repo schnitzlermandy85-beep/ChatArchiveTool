@@ -96,8 +96,113 @@ class ReportHistoryTests(unittest.TestCase):
         self.assertTrue(comparison["limitations"])
         first, second = comparison["series"]
         self.assertEqual(second, one)
-        self.assertEqual(first["monthly"], [{"month": "2026-01", "messageCount": 5,
+        self.assertEqual(first["monthly"], [{"month": "2026-01", "messageCount": 5, "activeDays": 1,
                                             "counts": None, "textCount": None}])
+
+    def test_rename_is_local_persistent_removable_and_leaves_artifacts_unchanged(self):
+        pair = self.publish()
+        group = self.group()
+        files = [(path, path.read_bytes()) for path in self.folder.iterdir()]
+        self.history.rename(pair["id"], "  复盘笔记 👩‍💻  ")
+        restarted = ReportHistory(self.store)
+        other, renamed = restarted.entries()
+        self.assertEqual(other, group)
+        self.assertEqual(renamed, {**pair, "alias": "复盘笔记 👩‍💻"})
+        self.assertEqual(restarted.compare(pair["id"])["series"][0]["alias"], renamed["alias"])
+        self.assertEqual(restarted.read_html(pair["id"]), (self.folder / "report.html").read_bytes())
+        for path, original in files:
+            self.assertEqual(path.read_bytes(), original)
+        restarted.rename(pair["id"], "")
+        self.assertEqual(self.history.entries(), [group, pair])
+        self.assertNotIn("复盘笔记", next(self.store.glob("*.json")).read_text(encoding="utf-8"))
+
+    def test_alias_validation_rejects_bad_values_and_preserves_previous_name(self):
+        pair = self.publish()
+        self.history.rename(pair["id"], "字" * 40)
+        for alias in [None, 123, [], "字" * 41, "多\n行", "\u202e反向", "\ud800", "\x00", "\u200d"]:
+            with self.subTest(alias=alias), self.assertRaises(ValueError):
+                self.history.rename(pair["id"], alias)
+        with self.assertRaises(ValueError):
+            self.history.rename("missing", "不该成功")
+        with patch("report_history.os.replace", side_effect=OSError("PRIVATE_path")):
+            with self.assertRaisesRegex(ValueError, "保存"):
+                self.history.rename(pair["id"], "新名称")
+        self.assertEqual(self.history.entries()[0]["alias"], "字" * 40)
+
+    def test_alias_does_not_bypass_file_or_index_checks(self):
+        pair = self.publish()
+        path = self.folder / "report.html"
+        path.write_bytes(path.read_bytes() + b"  ")
+        self.history.rename(pair["id"], "temporary")
+        with self.assertRaises(ValueError):
+            self.history.read_html(pair["id"])
+        with self.assertRaises(ValueError):
+            self.history.compare(pair["id"])
+        index = next(self.store.glob("*.json"))
+        index.write_text(index.read_text(encoding="utf-8").replace("temporary", "altered"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "索引"):
+            self.history.rename(pair["id"], "忽略")
+
+    def test_overlap_uses_inclusive_calendar_dates_not_active_days(self):
+        pair = self.publish()
+        self.assertNotIn("overlap", self.history.compare(pair["id"]))
+        for date, status, days in [("2026-01-02", "overlap", 1), ("2026-01-01", "overlap", 1),
+                                   ("2026-01-03", "disjoint", 0), (None, "unknown", None)]:
+            with self.subTest(date=date):
+                group = self.group(date and date + "T10:00:00+08:00")
+                expected = date if days else None
+                result = self.history.compare(group["id"], pair["id"])
+                self.assertEqual(result["overlap"], {"status": status, "days": days,
+                                                     "start": expected, "end": expected})
+                self.assertEqual(self.history.compare(pair["id"], group["id"])["overlap"], result["overlap"])
+
+    def test_daily_counts_nonempty_only_and_provenance_whitelist(self):
+        self.report["quality"] = {"platform": "QQ", "historyCompleteness": "visible_messages_only"}
+        self.report["stats"]["dailyCounts"].append({"date": "2026-01-01", "count": 0})
+        pair = self.publish()
+        result = self.history.compare(pair["id"])
+        one, = result["series"]
+        self.assertEqual(one["platform"], "QQ")
+        self.assertEqual(one["historyCompleteness"], "visible_messages_only")
+        self.assertEqual([row["activeDays"] for row in one["monthly"]], [1, 1])
+        self.assertIn("分母", "".join(result["limitations"]))
+        self.report["quality"] = {"platform": "PRIVATE_platform", "historyCompleteness": "PRIVATE_source"}
+        self.report["stats"].pop("dailyCounts")
+        pair = self.publish()
+        one, = self.history.compare(pair["id"])["series"]
+        self.assertEqual((one["platform"], one["historyCompleteness"]), ("unknown", "unknown"))
+        self.assertNotIn("PRIVATE_", str(one))
+        self.assertEqual([row["activeDays"] for row in one["monthly"]], [None, None])
+
+    def test_preserve_older_group_scope_without_fabricating_active_days(self):
+        entry = self.group()
+        folder = self.history.resolve(entry["id"])
+        path = folder / "report-data.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+        report["quality"] = {"scope": "selected_messages_only", "isGroup": True}
+        report["stats"]["monthlyCounts"][0].pop("activeDays")
+        path.write_text(json.dumps(report), encoding="utf-8")
+        old = self.history.record(folder, report)
+        series, = self.history.compare(old["id"])["series"]
+        self.assertEqual(series["historyCompleteness"], "selected_messages_only")
+        self.assertIsNone(series["monthly"][0]["activeDays"])
+        self.assertIsNone(series["monthly"][0]["textCount"])
+
+    def test_day_count_cannot_exceed_message_count_or_conflict_with_known_dates(self):
+        # Older pair reports can provide both an explicit count and daily data.
+        self.report["stats"]["dailyCounts"].append({"date": "2026-01-02", "count": 1})
+        pair = self.publish()
+        with self.assertRaisesRegex(ValueError, "月度"):
+            self.history.compare(pair["id"])
+        group = self.group()
+        folder = self.history.resolve(group["id"])
+        path = folder / "report-data.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+        report["stats"]["monthlyCounts"][0]["activeDays"] = 6
+        path.write_text(json.dumps(report), encoding="utf-8")
+        group = self.history.record(folder, report)
+        with self.assertRaisesRegex(ValueError, "月度"):
+            self.history.compare(group["id"])
 
     def test_no_group_dates_does_not_invent_any_month(self):
         group = self.group(None)

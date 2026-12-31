@@ -223,6 +223,7 @@ def _heatmaps(stats: dict) -> str:
 
 def _coverage_description(data: dict, stats: dict, ai_success: bool, failed: bool) -> str:
     coverage = data.get("coverage") or {}
+    visible = (data.get("quality") or {}).get("historyCompleteness") == "visible_messages_only"
     eligible = _n(coverage.get("validTextMessageCount", stats.get("textMessageCount")))
     if not coverage:
         return f"有效文字消息共 {_number(eligible)} 条。" + ("AI 已完成文本解释；本次输入覆盖信息未提供。" if ai_success else "当前报告未调用 AI。" if not failed else "AI 分析未完成，采用本地描述性统计。")
@@ -235,10 +236,11 @@ def _coverage_description(data: dict, stats: dict, ai_success: bool, failed: boo
             and analyzed == eligible and completed == batches)
     if ai_success:
         lead = f"全部 {_number(eligible)} 条有效文字由 {_number(batches)} 个批次分析" if full else f"本次选取 {_number(sent)} / {_number(eligible)} 条有效文字进行分析"
-        return lead + f"，已完成 {_number(completed)} 批。" + (f"另有 {_number(omitted)} 条文字未参与 AI 分析。" if omitted else "")
+        return ("可见选段内" if visible else "") + lead + f"，已完成 {_number(completed)} 批。" + (f"另有 {_number(omitted)} 条文字未参与 AI 分析。" if omitted else "")
     if failed:
         return f"AI 分析未完成。本次计划覆盖 {_number(eligible)} 条有效文字、{_number(batches)} 个批次，已完成 {_number(completed)} 批、{_number(analyzed)} 条文字。本报告采用本地统计结果。"
-    return f"有效文字消息共 {_number(eligible)} 条。当前报告未调用 AI。本地行为统计覆盖所选日期范围的全部有效消息。"
+    scope = "可见选段中时间有效的消息" if visible else "所选日期范围的全部有效消息"
+    return f"有效文字消息共 {_number(eligible)} 条。当前报告未调用 AI。本地行为统计覆盖{scope}。"
 
 
 def _peak_description(stats: dict) -> str:
@@ -334,6 +336,8 @@ def _render(data: dict) -> str:
     names = "、".join(aliases.values()) or "我、对方"
     generated = str(data.get("generatedAt") or "")[:19].replace("T", " ")
     coverage_description = _coverage_description(data, stats, ai_success, failed)
+    visible = quality.get("historyCompleteness") == "visible_messages_only"
+    precision = "秒" if quality.get("timestampPrecision") == "second" else "分钟"
     framework = data.get("frameworkProfile") or {}
     dimension_names = {item["id"]: item["name"] for item in framework.get("dimensionDefinitions", [])}
     theory_names = {item["id"]: item["name"] for item in ([framework["primaryTheory"]] + framework.get("auxiliaryTheories", []))} if framework.get("primaryTheory") else {}
@@ -361,6 +365,7 @@ def _render(data: dict) -> str:
         f'<p class="metadata">观察对象　{_e(names)}<span>生成于 {_e(generated)}</span></p>',
         '</header>',
         '<section class="abstract" id="abstract"><h2>摘　要</h2>',
+        *([f'<p><strong>样本范围</strong>　Mac 客户端可见选段，仅含时间有效的消息，精确到{precision}。</p>'] if visible else []),
         _paragraphs(data.get("summary") or "本文根据双人聊天记录，统计消息的时间分布、媒介构成和双方发起与回应的情况。"),
     ]
     if failed:

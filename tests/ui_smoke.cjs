@@ -4,7 +4,7 @@ const html=fs.readFileSync(base+'web/index.html','utf8');
 class Element{
  constructor(id=''){this.id=id;this.value='';this.hidden=false;this.disabled=false;this.checked=false;this.children=[];this.handlers={};this.textContent='';this.attrs={};this.classList={toggle(){},add(){},remove(){}};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=0;this.dataset={};}
  addEventListener(name,fn){this.handlers[name]=fn;}setAttribute(n,v){this.attrs[n]=v;}removeAttribute(n){delete this.attrs[n];}
- append(...els){this.children.push(...els);}replaceChildren(...els){this.children=els;}querySelector(){if(!this.child)this.child=new Element();return this.child;}querySelectorAll(){return[];}focus(){}scrollIntoView(){}contains(){return false;}
+ append(...els){this.children.push(...els);}insertBefore(el,ref){this.children.splice(Math.max(0,this.children.indexOf(ref)),0,el);}replaceChildren(...els){this.children=els;}querySelector(){if(!this.child)this.child=new Element();return this.child;}querySelectorAll(){return[];}focus(){}scrollIntoView(){}contains(){return false;}
 }
 const elements={};for(const [,id] of html.matchAll(/id="([^"]+)"/g))elements[id]=new Element(id);
 assert(!elements['analysis-max'],'sample limit control must be removed');
@@ -27,12 +27,19 @@ async function fetch(url,opt){const path=url.replace('/api/','');const body=opt.
  else if(path==='analysis/start'){serverState={...serverState,operation:'analyze',status:'complete',analysisResult:true,analysisSummary:{mode:body.mode,relationshipLabel:'朋友',messageCount:120}};data={ok:true};}
  return{ok,json:async()=>data};}
 const context=vm.createContext({document,fetch,Option:function(t,v){return Object.assign(new Element(),{textContent:t,value:v});},URL,window:{open(){}},confirm:()=>true,setTimeout:()=>1,clearTimeout(){},console});
-for(const script of ['workspace','analysis','export','import','roles','flow','app']) vm.runInContext(fs.readFileSync(base+'web/'+script+'.js','utf8'),context);
+for(const script of ['workspace','analysis','export','import','roles','flow','qq-sessions','app']) vm.runInContext(fs.readFileSync(base+'web/'+script+'.js','utf8'),context);
 const run=source=>vm.runInContext(source,context);
 (async()=>{await new Promise(r=>setImmediate(r));
  run("showView('help')");assert(!elements['help-view'].hidden);assert(elements['export-view'].hidden);assert(elements['analysis-view'].hidden);
  run("openHelp('api')");assert.strictEqual(run('activeView'),'help');assert(html.includes('导出和本地分析不需要 API'));
+ serverState={...serverState,status:'connected',sessionsRevision:1,sessions:[{index:0,key:'test-session',kind:'私聊',name:'示例会话'}]};
  await run('connectQQ()');assert.strictEqual(calls.at(-2).body.action,'prepare-qq');
+ assert.strictEqual(run('selectedSession'),null);
+ elements['session-button'].handlers.click();
+ elements['session-options'].children[0].handlers.click();
+ assert.strictEqual(run('payload().session'),0);
+ assert.strictEqual(run('payload().sessionKey'),'test-session');
+ assert(!calls.some(call=>call.path==='start'));
  run("showView('analysis')");assert(elements['export-view'].hidden);assert(!elements['analysis-view'].hidden);
  elements['analysis-archive'].value='/fake';assert(await run('inspectAnalysisArchive()'));assert(elements['analysis-self'].children.length===3);assert(!run('analysisReady()'));assert(elements['analysis-loaded-detail'].textContent.includes('QQ 分块 JSONL'));
  elements['analysis-self'].value='a';run('invalidateAnalysisPreview()');assert(run('analysisReady()'));

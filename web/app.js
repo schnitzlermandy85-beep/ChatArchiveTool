@@ -42,47 +42,6 @@ function toast(message) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => ($('toast').hidden = true), 5000);
 }
-function closeMenu() {
-  $('session-menu').hidden = true;
-  $('session-button').setAttribute('aria-expanded', 'false');
-}
-function selectSession(item) {
-  selectedSession = item.index;
-  flowUI?.prepareNext();
-  $('session-button').querySelector('span').textContent = item.kind + ' · ' + item.name;
-  $('session-button').classList.add('has-value');
-  closeMenu();
-  refreshReadiness();
-  $('session-button').focus();
-}
-function renderSessions() {
-  const query = $('session-search').value.trim().toLowerCase();
-  const items = sessionItems.filter((c) => (c.name + ' ' + c.kind).toLowerCase().includes(query));
-  $('session-options').replaceChildren();
-  for (const item of items) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'session-option';
-    button.setAttribute('role', 'option');
-    button.setAttribute('aria-selected', String(selectedSession === item.index));
-    const kind = document.createElement('span');
-    kind.className = 'session-kind';
-    kind.textContent = item.kind;
-    const name = document.createElement('span');
-    name.className = 'session-name';
-    name.textContent = item.name;
-    button.append(kind, name);
-    button.addEventListener('click', () => selectSession(item));
-    $('session-options').append(button);
-  }
-  if (!items.length) {
-    const p = document.createElement('p');
-    p.className = 'menu-empty';
-    p.textContent = '没有匹配的好友或群聊';
-    $('session-options').append(p);
-  }
-  $('session-total').textContent = items.length + ' 个会话';
-}
 function updatePlatform() {
   if (platform === 'WeChat' && !wechatSupported && !wechatMac && mode === 'direct') {
     mode = 'import';
@@ -169,6 +128,9 @@ function refreshReadiness() {
   $('transcribe').disabled = busy || !voiceAvailable;
   document.querySelectorAll('[data-help]').forEach((b) => (b.disabled = false));
   $('connect').disabled = busy;
+  const connecting = state.busy && state.operation === 'connect' && !state.localIO;
+  $('qq-cancel').hidden = !connecting;
+  $('qq-cancel').disabled = state.status === 'stopping';
   $('connect').classList.toggle('spinning', busy && state.operation === 'connect');
   $('connect').querySelector('span').textContent =
     busy && state.operation === 'connect' ? '连接中' : sessionItems.length ? '刷新' : '准备并连接 QQ';
@@ -179,6 +141,7 @@ function refreshReadiness() {
     : busy
     ? state.status === 'stopping'
       ? '正在安全结束当前任务'
+      : state.operation === 'connect' && !state.localIO ? '正在连接 QQ，请留意登录窗口'
       : state.operation === 'analyze' || analysis.pending
         ? '正在处理关系分析，请稍候'
         : '正在创建档案，请稍候'
@@ -195,6 +158,7 @@ function refreshReadiness() {
               : '在来源设置中安装微信组件';
   refreshAnalysisReadiness();
   flowUI?.render();
+  window.sessionPanel?.refresh();
 }
 function renderLogs(logs) {
   if (!logs.length) return;
@@ -251,7 +215,11 @@ function renderComponents(data) {
 }
 function renderState(data) {
   state = data;
-  sessionItems = data.sessions || [];
+  syncQQSessions(data);
+  const issues = data.operation === 'connect' && ['error','stopped'].includes(data.status)
+    ? [data.stage] : data.qqWarnings || [];
+  $('qq-list-warning').hidden = !issues.length;
+  $('qq-list-warning').textContent = issues.join(' ');
   $('connection-label').textContent = data.connection || '未连接';
   $('connection-label').classList.toggle('connected', sessionItems.length > 0);
   renderComponents(data);
@@ -358,6 +326,7 @@ function payload() {
     mode,
     ...(platform === 'QQ' ? {
       session: selectedSession,
+      ...qqSessionIdentity(),
       address: $('address').value,
       token: $('token').value,
       roaming: $('roaming').checked,
@@ -417,11 +386,8 @@ function openHelp(topic = 'start') {
   section.focus({ preventScroll: true });
 }
 async function connectQQ() {
-  selectedSession = null;
-  $('session-button').querySelector('span').textContent = '连接后选择好友或群聊';
-  $('session-button').classList.remove('has-value');
-  // Existing/custom local services remain usable without an installed bundle.
-  await action('component', { ...payload(), action: 'prepare-qq' });
+  if (!beginQQConnection()) return;
+  if (!await action('component', { ...payload(), action: 'prepare-qq' })) failQQConnection();
 }
 ['nav-export', 'tab-export'].forEach((id) => $(id).addEventListener('click', () => showView('export')));
 ['nav-analysis', 'tab-analysis'].forEach((id) => $(id).addEventListener('click', () => showView('analysis')));
@@ -515,38 +481,9 @@ document.querySelectorAll('[data-mode]').forEach((button) =>
     updateMode();
   }),
 );
-$('session-button').addEventListener('click', () => {
-  const opening = $('session-menu').hidden;
-  $('session-menu').hidden = !opening;
-  $('session-button').setAttribute('aria-expanded', String(opening));
-  if (opening) {
-    $('session-search').value = '';
-    renderSessions();
-    $('session-search').focus();
-  }
-});
-$('session-search').addEventListener('input', renderSessions);
-$('session-picker').addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') {
-    closeMenu();
-    $('session-button').focus();
-  }
-  if (['ArrowDown', 'ArrowUp'].includes(event.key) && !$('session-menu').hidden) {
-    event.preventDefault();
-    const buttons = [...$('session-options').querySelectorAll('button')];
-    const current = buttons.indexOf(document.activeElement);
-    const next = event.key === 'ArrowDown' ? current + 1 : current - 1;
-    buttons[(next + buttons.length) % buttons.length]?.focus();
-  }
-  if (event.key === 'Enter' && document.activeElement === $('session-search')) {
-    $('session-options').querySelector('button')?.click();
-    event.preventDefault();
-  }
-});
-document.addEventListener('click', (event) => {
-  if (!$('session-picker').contains(event.target)) closeMenu();
-});
+setupQQSessions();
 $('connect').addEventListener('click', connectQQ);
+$('qq-cancel').addEventListener('click', () => action('stop'));
 $('clear-dates').addEventListener('click', () => {
   $('begin').value = '';
   $('end').value = '';
@@ -656,9 +593,10 @@ async function poll() {
     if (!closing) setTimeout(poll, 700);
   }
 }
+const appConfig = api('config');
 (async () => {
   try {
-    const config = await api('config');
+    const config = await appConfig;
     demoArchive = config.demoArchive || '';
     state = { ...state, ...config };
     renderComponents(config);
@@ -682,6 +620,7 @@ async function poll() {
     const openExport = setupExportRoutes(config);
     if (typeof setupOnboarding === 'function') setupOnboarding(config, openExport);
     if (typeof setupIntake === 'function') setupIntake();
+    if (typeof setupSessions === 'function') setupSessions(config);
   } catch (e) {
     toast(e.message);
   }

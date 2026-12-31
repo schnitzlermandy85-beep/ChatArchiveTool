@@ -81,7 +81,59 @@
   line-height: 1.6;
 }
 .evidence-row small, .evidence-row .evidence-media { color: var(--muted); font-size: 13px; }
-.evidence-explanation { padding: 13px var(--e-pad); }
+.evidence-review, .evidence-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.evidence-review {
+  justify-content: space-between;
+  padding: 12px var(--e-pad) 0;
+}
+.evidence-progress {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#evidence-pending { font-weight: 600; color: var(--text); }
+#evidence-pending.flagged { color: var(--warm); }
+.evidence-choices {
+  display: grid;
+  grid-template-columns: .8fr 1fr 1fr;
+  gap: 6px;
+  width: 300px;
+}
+.evidence-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--input);
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--text);
+}
+.evidence-mark[aria-pressed=true] {
+  color: var(--warm);
+  background: var(--sand);
+  border-color: currentColor;
+}
+#evidence-mark-0[aria-pressed=true] { color: var(--accent); background: var(--soft); }
+.evidence-mark[aria-pressed=true]::before {
+  content: "";
+  width: 5px;
+  height: 9px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+@media (hover:hover) {
+  .evidence-mark:hover { border-color: currentColor; }
+}
+.evidence-explanation { padding: 9px var(--e-pad) 12px; }
 @media (max-width: 600px) {
   #evidence-dialog[open] {
     width: calc(100vw - 18px);
@@ -92,12 +144,18 @@
   #evidence-group { grid-column: 1 / -1; font-size: 16px; }
   .evidence-tools .button, #evidence-close { min-height: 44px; }
   .evidence-row { padding: 10px 11px; }
+  .evidence-review { display: grid; gap: 6px; padding-top: 8px; }
+  .evidence-progress { justify-content: space-between; }
+  .evidence-choices { width: 100%; }
+  .evidence-mark { min-height: 44px; padding-inline: 3px; }
 }
 @media (max-height: 480px) {
   #evidence-dialog[open] { height: calc(100vh - 12px); height: calc(100dvh - 12px); }
   .evidence-head, .evidence-tools, .evidence-explanation { padding-block: 4px; }
   .evidence-tools { gap: 5px; }
   .evidence-explanation, #evidence-note { font-size: 12px; }
+  .evidence-review { padding-top: 4px; }
+  .evidence-mark { min-height: 34px; }
 }
 @media print {
   #evidence-dialog[open], #evidence-dialog::backdrop { display: none !important; }

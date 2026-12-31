@@ -54,62 +54,161 @@ class _LocalQCEOnly(urllib.request.HTTPRedirectHandler):
   return None
 
 class QCE:
+ """Client of the local, user-authorized QQChatExporter HTTP API."""
  def __init__(self,base='http://127.0.0.1:40653',token='',timeout=60):
   u=urllib.parse.urlsplit(base)
-  if u.scheme!='http' or u.hostname not in ('localhost','127.0.0.1','::1') or u.username or u.password:raise ValueError('QCE地址必须是本机HTTP地址')
-  self.timeout=timeout;self.base=base.rstrip('/');self.token=token;self.op=urllib.request.build_opener(urllib.request.ProxyHandler({}),_LocalQCEOnly())
+  if (u.scheme!='http' or u.hostname not in ('localhost','127.0.0.1','::1')
+      or u.username is not None or u.password is not None or u.query or u.fragment or u.port==0):
+   raise ValueError('QCE 地址必须是本机 HTTP 地址，请单独填写令牌。')
+  if not isinstance(token,str) or not token.isascii() or (token and not token.isprintable()):
+   raise ValueError('请只粘贴 QCE 访问令牌。')
+  self.timeout=timeout
+  self.base=base.rstrip('/')
+  self.token=token.strip()
+  self.op=urllib.request.build_opener(urllib.request.ProxyHandler({}),_LocalQCEOnly())
+  self.session_warnings=()
+  self.roaming_partial=False
+
+ @staticmethod
+ def _failure(data,status=None):
+  # QCE error.message and task.error may include raw paths, contact names or
+  # message data. Translate only its documented codes, never show the payload.
+  err=data.get('error')
+  context=err.get('context') if isinstance(err,dict) else None
+  code=str(context.get('code') if isinstance(context,dict) else data.get('errorCode'))
+  if status in (401,403):
+   return QCEError('QQ 导出服务拒绝访问。请重新连接以刷新令牌，手动填写时请核对当前 QCE 窗口的令牌。',status)
+  if code=='STANDALONE_MODE':
+   return QCEError('QQ 导出服务处于独立模式，仅能查看旧文件。请启动完整服务后重新连接。',409)
+  errors={
+   'GET_FRIENDS_FAILED':'QQ 好友列表暂时不可用，请确认已扫码登录并重新连接。',
+   'GET_GROUPS_FAILED':'QQ 群聊列表暂时不可用，请确认已扫码登录并重新连接。',
+   'TASK_NOT_FOUND':'QQ 导出任务已失效，请在 QCE 任务页检查结果后再试。',
+   'INVALID_PEER':'该 QQ 会话已失效，请重新连接并选择会话。',
+   'INVALID_PATH':'QCE 无法使用所选文件夹，请更换本机导出位置。',
+   'CREATE_EXPORT_DIR_FAILED':'QCE 无法创建导出文件夹，请检查写入权限及剩余空间。',
+   'INVALID_ROAMING_PEER':'漫游仅支持普通私聊，请重新选择好友或关闭漫游。',
+   'INVALID_ROAMING_TIME_RANGE':'请填写有效的漫游开始和结束日期。',
+   'ROAMING_RANGE_TOO_LARGE':'漫游最多支持 1461 个自然日，请缩短日期范围。',
+   'ROAMING_API_UNAVAILABLE':'当前 QQ 版本不支持漫游，请关闭漫游后导出本机消息。',
+   'ROAMING_QUERY_FAILED':'QQ 漫游查询失败，请确认登录状态或改为导出本机消息。',
+   'INVALID_ROAMING_RESPONSE':'QQ 漫游响应与当前组件不兼容，请关闭漫游后重试。',
+   'EXPORT_TASK_LIMIT_REACHED':'QQ 导出队列已满，请等待其他任务完成。',
+   'EXPORT_FAILED':'QQ 导出失败，请在 QCE 任务页检查登录状态、日期范围和可用磁盘空间。'}
+  fallback='请在 QCE 任务页检查服务状态后重试。'
+  if status==404:fallback='请核对 QQ 导出组件版本和本机服务地址。'
+  if status==429:fallback='QQ 导出服务繁忙，请等当前任务完成后再试。'
+  return QCEError(errors.get(code,(f'QCE HTTP {status}，' if status else 'QCE 请求失败，')+fallback),status)
+
  def request(self,path,body=None):
+  import http.client
   if not path.startswith('/') or path.startswith('//'):raise ValueError('非法API路径')
-  req=urllib.request.Request(self.base+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+self.token,'Content-Type':'application/json'})
+  req=urllib.request.Request(self.base+path,data=json.dumps(body).encode() if body is not None else None,
+                             headers={'Authorization':'Bearer '+self.token,'Content-Type':'application/json'})
   try:
    with self.op.open(req,timeout=self.timeout) as r:result=json.load(r)
   except urllib.error.HTTPError as e:
-   e.close()
-   if 300<=e.code<400:raise QCEError('已阻止 QQ 导出服务重定向，请核对本机 QCE 地址',e.code) from None
-   raise QCEError(f'QCE HTTP {e.code}：请打开 QQ 原版导出界面检查登录和令牌；确认有效后再连接',e.code) from None
-  except urllib.error.URLError:raise RuntimeError('无法连接 QQ 导出服务：请先安装并启动 QQ 导出组件，在终端扫码登录；仅打开普通 QQ 无法连接。若已启动，请核对 QCE 地址与端口。') from None
-  if not result.get('success',True):raise RuntimeError(str(result.get('error') or result.get('message') or 'QCE请求失败'))
-  return result.get('data',result)
+   with e:
+    if 300<=e.code<400:raise QCEError('已阻止 QQ 导出服务重定向，请核对本机 QCE 地址',e.code) from None
+    try:data=json.loads(e.read(16384))
+    except (ValueError,OSError,http.client.HTTPException,RecursionError):data={}
+   raise self._failure(data if isinstance(data,dict) else {},e.code) from None
+  except (TimeoutError,http.client.IncompleteRead):
+   raise QCEError('QQ 导出服务响应超时，请保持导出窗口开启并确认已登录。',504) from None
+  except (OSError,http.client.HTTPException):
+   raise QCEError('无法连接 QQ 导出服务，请启动 QQ 导出组件并扫码登录。仅打开普通 QQ 无法连接。若已启动，请核对 QCE 地址与端口。',503) from None
+  except (ValueError,RecursionError):
+   raise QCEError('QQ 导出服务未返回有效的 JSON，请核对 QCE 地址和版本。',502) from None
+  if not isinstance(result,dict):raise QCEError('QQ 导出服务响应格式异常，请核对地址和版本。',502)
+  if not result.get('success',True):raise self._failure(result)
+  data=result.get('data',result)
+  if not isinstance(data,dict):raise QCEError('QQ 导出服务未返回有效数据，请核对地址和版本。',502)
+  return data
+
  def health(self):
   data=self.request('/health')
-  if not isinstance(data,dict) or data.get('status')!='healthy' or data.get('mode') not in ('plugin','standalone'):
-   raise QCEError('这个端口没有返回受支持的 QQChatExporter 状态，请核对服务地址')
+  if (not isinstance(data,dict) or data.get('status')!='healthy'
+      or data.get('mode') not in ('plugin','standalone') or type(data.get('online')) is not bool):
+   raise QCEError('这个端口没有返回受支持的 QQChatExporter 状态，请核对服务地址。',502)
   return data
- def sessions(self):
-  # Upstream recent-contacts is an optional special-contact supplement.
-  # A bridge error there must not hide the working friends and groups lists.
-  try:contacts=self.request('/api/recent-contacts?limit=2000').get('contacts',[])
-  except RuntimeError:contacts=[]
-  seen={(int(c['chatType']),str(c['peerUid'])) for c in contacts}
-  for kind,endpoint,key in [(1,'friends','friends'),(2,'groups','groups')]:
-   page=1
-   while True:
-    d=self.request(f'/api/{endpoint}?page={page}&limit=2000')
-    for f in d.get(key,[]):
-     uid=str(f.get('uid') or f.get('groupCode') or '')
-     if uid and (kind,uid) not in seen:
-      contacts.append({'chatType':kind,'peerUid':uid,'name':f.get('remark') or f.get('groupName') or f.get('nick') or f.get('nickname') or uid});seen.add((kind,uid))
-    if not d.get('hasNext'):break
-    page+=1
-  return [c for c in contacts if int(c.get('chatType',0)) in (1,2)]
+
+ def sessions(self,stop=None,*,force_refresh=False):
+  from qq_sessions import list_sessions
+  self.session_warnings=()
+  sessions,self.session_warnings=list_sessions(self.request,stop,force_refresh=force_refresh)
+  return sessions
+
+ def _wait_task(self,task,fmt,log,stop):
+  tid=task.get('taskId')
+  if not isinstance(tid,str) or not tid or tid in ('.','..'):
+   raise QCEError('QQ 导出服务未返回任务编号，请先在 QCE 任务页查看结果。',502)
+  url='/api/tasks/'+urllib.parse.quote(tid,safe='')
+  failures=0
+  while True:
+   if stop.is_set():
+    try:self.request(url+'/cancel',{})
+    except QCEError:
+     raise Cancelled('已停止等待，未能确认 QQ 任务已取消，请在 QCE 任务页查看。') from None
+    raise Cancelled('已停止 QQ 导出任务')
+   try:
+    state=self.request(url)
+   except QCEError as exc:
+    # Only repeat idempotent status reads. Reposting an export can create duplicates.
+    if exc.status not in (408,429,500,503,504) or failures>=3:raise
+    failures+=1
+    log(f'QQ 任务查询暂时中断，正在重连（{failures}/3）')
+    stop.wait(2**(failures-1))
+    continue
+   failures=0
+   status=state.get('status')
+   if state.get('taskId',tid)!=tid:
+    raise QCEError('QQ 导出任务编号不一致，请检查 QCE 任务页。',502)
+   if status=='completed':return state
+   if status in ('cancelled','canceled'):raise Cancelled('QQ 导出任务已取消')
+   if status in ('failed','error'):raise self._failure(state,state.get('errorHttpStatus'))
+   if status not in ('queued','pending','running'):
+    raise QCEError('QQ 导出任务状态无法识别，请检查 QCE 任务页。',502)
+   progress=state.get('progress')
+   percent=min(100,max(0,progress)) if type(progress) in (int,float) else 0
+   log(f'{fmt}：{percent:g}% '+('正在导出' if status=='running' else '等待 QQ 导出任务开始'))
+   stop.wait(2)
+
  def export(self,peer,dest,filter_,log,stop,roaming=False,messages_only=False):
-  dest=pathlib.Path(dest);dest.mkdir(parents=True,exist_ok=True);source=dest/'source';source.mkdir(exist_ok=True)
-  paths=[];formats=[('JSON','/api/messages/export')]
+  from qq_sessions import export_peer
+  self.roaming_partial=False
+  target,filters=export_peer(peer,filter_,roaming)
+  # Keep the same upper bound if a new message arrives between the two tasks.
+  if not messages_only:filters.setdefault('endTime',int(time.time()))
+  dest=pathlib.Path(dest).resolve()
+  source=dest/'source'
+  source.mkdir(parents=True,exist_ok=True)
+  paths=[]
+  formats=[('JSON','/api/messages/export')]
   if not messages_only:formats.append(('STREAMING_ZIP','/api/messages/export-streaming-zip'))
   for fmt,endpoint in formats:
-   body={'peer':{'chatType':int(peer['chatType']),'peerUid':str(peer['peerUid'])},'sessionName':peer.get('name') or peer.get('peerName') or '聊天','format':fmt,'filter':filter_,'options':{'outputDir':str(source.resolve()),'includeResourceLinks':not messages_only,'includeSystemMessages':True,'skipDownloadResourceTypes':[],'skipFileDownload':messages_only}}
+   if paths and stop.is_set():raise Cancelled('已停止 QQ 导出任务')
+   # QCE v6.3.2 uses the explicit resource list ahead of skipFileDownload.
+   # Keep media messages as placeholders even when downloading no attachments.
+   options={'outputDir':str(source.resolve()),'includeResourceLinks':not messages_only,
+            'includeSystemMessages':True,'skipFileDownload':messages_only,
+            'skipDownloadResourceTypes':['image','video','audio','file'] if messages_only else []}
+   body={'peer':target,'sessionName':peer.get('name') or peer.get('peerName') or '聊天',
+         'format':fmt,'filter':filters,'options':options}
    if roaming:endpoint='/api/messages/roaming/export'
-   log('创建 QCE '+fmt+' 导出任务');task=self.request(endpoint,body);tid=task['taskId']
-   while True:
-    if stop.is_set():self.request('/api/tasks/'+urllib.parse.quote(tid,safe='')+'/cancel',{});raise Cancelled('已停止QCE任务')
-    state=self.request('/api/tasks/'+urllib.parse.quote(tid,safe=''));status=state.get('status')
-    if status=='completed':break
-    if status in ('failed','cancelled','error'):raise RuntimeError('QCE导出未完成：'+str(state.get('message',status)))
-    log(fmt+'：'+str(state.get('progress',0))+'% '+str(state.get('message','')));stop.wait(2)
-   path=pathlib.Path(state.get('filePath') or task['filePath'])
-   if not path.is_file():raise RuntimeError('QCE没有返回本机可读取的导出文件：'+str(path))
+   log('创建 QCE '+fmt+' 导出任务')
+   task=self.request(endpoint,body)
+   state=self._wait_task(task,fmt,log,stop)
+   value=state.get('filePath') or task.get('filePath')
+   if not isinstance(value,str) or not value:
+    raise QCEError('QQ 导出任务没有返回文件路径，请查看 QCE 任务页。',502)
+   path=pathlib.Path(value).resolve()
+   if not path.is_relative_to(dest) or not path.is_file():
+    raise QCEError('未在所选文件夹找到 QQ 导出文件，请检查 QCE 输出目录和写入权限。')
    paths.append(path)
-   if state.get('roamingScan',{}).get('partial'):log('注意：QCE漫游结果可能不完整')
+   scan=state.get('roamingScan')
+   if isinstance(scan,dict) and scan.get('partial') is True:
+    self.roaming_partial=True
+    log('本次 QQ 漫游结果可能不完整，请核对导出范围。')
   return [paths[0],None] if messages_only else paths
 
 def load_messages(source):

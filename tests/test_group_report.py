@@ -70,6 +70,7 @@ class GroupReportTests(unittest.TestCase):
         self.assertEqual(s["memberCounts"], [4, 3, 1])
         self.assertEqual(s["replyCandidateCount"], 8)
         self.assertEqual(s["replyCount"], 3)
+        self.assertEqual(s["replyStatus"], "verified")
         self.assertEqual(s["unresolvedReplyCount"], 4)
         self.assertEqual(s["selfReplyCount"], 1)
         self.assertEqual(s["replyEdges"], [{"from": 2, "to": 3, "count": 2},
@@ -77,6 +78,7 @@ class GroupReportTests(unittest.TestCase):
         self.assertEqual(report["coverage"]["sentMessageCount"], 0)
         self.assertNotIn("PRIVATE", json.dumps(report))
         s["replyEdges"][0]["name"] = report["original"] = s["raw"] = "PRIVATE<script>alert(1)</script>"
+        s["replyStatus"] = report["quality"]["platform"] = report["quality"]["historyCompleteness"] = "PRIVATE"
         path = Path(write_group_report(report, self.base / "result"))
         html = path.read_text(encoding="utf-8")
         data = path.with_name("report-data.json").read_text(encoding="utf-8")
@@ -94,14 +96,16 @@ class GroupReportTests(unittest.TestCase):
         s = report["stats"]
         self.assertEqual((s["messageCount"], s["systemMessageCount"], s["unknownSenderCount"]), (4, 1, 1))
         self.assertEqual((s["activeDays"], s["invalidTimeCount"]), (2, 1))
-        self.assertEqual(s["monthlyCounts"], [{"month": "2026-01", "count": 1},
-                                              {"month": "2026-02", "count": 2}])
+        self.assertEqual(s["monthlyCounts"], [{"month": "2026-01", "count": 1, "activeDays": 1},
+                                              {"month": "2026-02", "count": 2, "activeDays": 1}])
         self.assertEqual(s["weekdayHourCounts"][6][0], 2)
         self.assertEqual(s["hourCounts"][23], 1)
         self.assertEqual(sum(s["weekdayCounts"]), 3)
         self.assertEqual(s["replyCandidateCount"], 0)
+        self.assertEqual(s["replyStatus"], "missing")
         html = Path(write_group_report(report, self.base / "result")).read_text(encoding="utf-8")
         self.assertIn("没有结构化", html)
+        self.assertIn("<dd>未知</dd>", html)
         self.assertNotIn('<svg class="network"', html)
 
     def test_ambiguous_uid_is_unresolved(self):
@@ -110,9 +114,91 @@ class GroupReportTests(unittest.TestCase):
                 message(3, "c", replyToUid="shared")]
         report = analyze_group(self.archive(rows, isGroup=True))
         self.assertEqual(report["stats"]["unresolvedReplyCount"], 1)
+        self.assertEqual(report["stats"]["replyStatus"], "unresolved")
         html = Path(write_group_report(report, self.base / "result")).read_text(encoding="utf-8")
         self.assertIn("没有可核实的跨成员回复", html)
+        self.assertIn("<dd>未知</dd>", html)
         self.assertNotIn('<svg class="network"', html)
+
+    def test_self_references_do_not_create_an_interpersonal_network(self):
+        rows = [message(1, "a"), message(2, "a", replyToId="PRIVATE-msg-1")]
+        for status, label in (("self_only", "0"), ("self_and_unresolved", "未知")):
+            with self.subTest(status=status):
+                report = analyze_group(self.archive(rows, isGroup=True))
+                s = report["stats"]
+                self.assertEqual(s["replyStatus"], status)
+                self.assertEqual((s["replyCount"], s["selfReplyCount"]), (0, 1))
+                self.assertEqual(s["replyEdges"], [])
+                html = Path(write_group_report(report, self.base / "result")).read_text(encoding="utf-8")
+                self.assertIn("自引用", html)
+                self.assertIn(f"<dd>{label}</dd>", html)
+                self.assertNotIn('<svg class="network"', html)
+                rows.append(message(3, "b", replyUnresolved=True))
+
+    def test_visible_messages_require_manifest_consent_and_keep_source_boundary(self):
+        rows = [message(i, name, original={"source": "mac-accessibility"},
+                        sender={"name": f"PRIVATE-{name}", "resolutionStatus": "unresolved_display_name"})
+                for i, name in enumerate("甲乙丙", 1)]
+        scope = "visible_messages_only"
+        summary = {"isGroup": True, "historyCompleteness": scope}
+        for meta in ({}, {"isGroup": True, "sourceExporter": "mac-accessibility"},
+                     {"historyCompleteness": scope, "chat": {"type": "group"}},
+                     {"isGroup": 1, "historyCompleteness": scope},
+                     {"isGroup": False, "historyCompleteness": scope}):
+            with self.subTest(meta=meta):
+                folder = self.archive(rows, **meta)
+                self.assertFalse(is_group_archive(folder, summary))
+                self.assertFalse(is_group_archive(folder, {}))
+                with self.assertRaises(ValueError):
+                    analyze_group(folder)
+        with self.assertRaisesRegex(ValueError, "范围标记"):
+            analyze_group(self.archive(rows, isGroup=True))
+        folder = self.archive(rows, platform="WeChat", skippedRows=5, **summary)
+        self.assertTrue(is_group_archive(folder, summary))
+        report = analyze_group(folder)
+        self.assertEqual(report["stats"]["nameOnlyCount"], 3)
+        self.assertEqual(report["quality"]["scope"], scope)
+        path = Path(write_group_report(report, self.base / "result"))
+        html = path.read_text(encoding="utf-8")
+        data = path.with_name("report-data.json").read_text(encoding="utf-8")
+        quality = json.loads(data)["quality"]
+        self.assertEqual(quality["historyCompleteness"], scope)
+        self.assertEqual(quality["timestampPrecision"], "minute")
+        self.assertIn("时间精确到分钟", html)
+        self.assertEqual(quality["skippedRows"], 5)
+        self.assertIn("可见消息", html)
+        self.assertIn("5 行无法核对", html)
+        self.assertIn("不能代表完整群聊", html)
+        self.assertNotIn("PRIVATE", html + data)
+        report["quality"]["skippedRows"] = "PRIVATE"
+        write_group_report(report, self.base / "result")
+        self.assertNotIn("skippedRows", path.with_name("report-data.json").read_text(encoding="utf-8"))
+
+    def test_visible_group_timestamp_precision_is_allowlisted_and_rendered(self):
+        rows = [message(1, "a", original={"source": "mac-accessibility"})]
+        for raw, expected, unit in (("second", "second", "秒"), ("minute", "minute", "分钟"),
+                                    ("PRIVATE", "minute", "分钟")):
+            with self.subTest(precision=raw):
+                report = analyze_group(self.archive(rows, isGroup=True, timestampPrecision=raw,
+                                                    historyCompleteness="visible_messages_only"))
+                self.assertEqual(report["quality"]["timestampPrecision"], expected)
+                path = Path(write_group_report(report, self.base / "result"))
+                data = json.loads(path.with_name("report-data.json").read_bytes())
+                self.assertEqual(data["quality"]["timestampPrecision"], expected)
+                self.assertIn(f"时间精确到{unit}", path.read_text(encoding="utf-8"))
+
+    def test_partial_history_and_distinct_days_survive_public_export(self):
+        rows = [message(1, "a"), message(2, "a"), message(3, "b", time="2026-02-08T09:32:00+08:00"),
+                message(4, "a", time="2026-03-08T09:32:00+08:00"), message(5, "a", time="invalid")]
+        report = analyze_group(self.archive(rows, isGroup=True, historyCompleteness="partial", platform="QQ"))
+        path = Path(write_group_report(report, self.base / "result"))
+        data = json.loads(path.with_name("report-data.json").read_bytes())
+        self.assertEqual(data["quality"]["historyCompleteness"], "partial")
+        self.assertIn("部分历史", path.read_text(encoding="utf-8"))
+        self.assertEqual(data["stats"]["monthlyCounts"], [
+            {"month": "2026-02", "count": 3, "activeDays": 2},
+            {"month": "2026-03", "count": 1, "activeDays": 1}])
+        self.assertEqual(data["stats"]["activeDays"], 3)
 
     def test_archive_validation_and_cancellation(self):
         row = message(1, "a")

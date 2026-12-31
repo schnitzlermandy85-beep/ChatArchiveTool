@@ -43,6 +43,10 @@ function setupExportRoutes(config) {
         if (platform !== source) document.querySelector('[data-platform="' + source + '"]').click();
         document.querySelector('[data-mode="' + method + '"]').click();
         $('wechat-native-guide').open = id === 'wechat-share';
+        if (id === 'wechat-visible' || id === 'qq-visible' || id === 'sessions-folder') {
+          $(target).click();
+          return;
+        }
         const destination = $(target);
         destination.focus({ preventScroll: true });
         destination.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
@@ -53,9 +57,13 @@ function setupExportRoutes(config) {
       add('qq-connect', 'chat', config.qceInstallSupported ? '连接 QQ，选择会话' : '连接本机 QQChatExporter',
         config.qceInstallSupported ? '准备本机组件，扫码登录后选择好友或群聊。可只导出消息。' :
           '需已有本机 QCE 服务。如果手边有导出文件，直接选下方入口。', 'direct', 'connect');
+      if (config.macSessions) add('qq-visible', 'chat', '从当前 QQ 窗口选会话',
+        '仅使用辅助功能读取当前可核对的文字，无需启动 QQ 导出服务。', 'direct', 'client-list');
       add('qq-file', 'folder', '我有 QQ 导出文件', '选择 QCE 的 JSON、JSONL、分块 ZIP 或文件夹。媒体包可选。', 'import', 'source');
       $('route-note').textContent = '选择入口后再确认连接。私聊按所选关系分析，群聊会生成匿名参与和回复报告。';
     } else {
+      if (config.macSessions) add('wechat-visible', 'chat', '从当前微信窗口选会话',
+        '授权后列出可用会话，选中后读取能核对的可见文字。只覆盖当前选段。', 'import', 'client-list');
       add('wechat-file', 'folder', '导入微信记录并分析',
         '使用聊天 ZIP、TXT 或兼容 JSON。私聊核对本人，群聊确认来源。', 'import', 'source');
       if (mac && config.wechatShareBundled)
@@ -69,6 +77,8 @@ function setupExportRoutes(config) {
           '进入本机组件设置，按提示准备后选择要导出的好友或群聊。', 'direct', 'keyword');
       $('route-note').textContent = '分析只使用可识别的会话内容。仅含附件的文件或微信备份无法生成聊天报告。';
     }
+    add('sessions-folder', 'folder', '从已有导出目录选会话',
+      '选择一个存放多份聊天记录的文件夹，按会话名搜索。', 'import', 'folder-list');
     if (config.screenshotAvailable)
       add('shots', 'demo', '从聊天截图开始', '在 Mac 上识别文字，核对发送者和日期后保存档案。', 'screenshots');
     guide.scrollTop = 0;

@@ -34,7 +34,9 @@ jobs:
       - name: Regression tests
         run: python run_tests.py
       - name: Frontend behavior
-        run: node tests/ui_smoke.cjs
+        run: |
+          node tests/ui_smoke.cjs
+          node tests/qq_sessions.cjs
       - name: Native window and local demo in WebKit
         if: runner.os == 'macOS'
         run: python scripts/smoke_mac_window.py

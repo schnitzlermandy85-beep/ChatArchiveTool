@@ -13,6 +13,14 @@ from relationship import TZ, _parse_time
 from report_figures import circadian_chart
 
 
+_VISIBLE = "visible_messages_only"
+_EXCERPTS = {
+    "mac-accessibility": _VISIBLE,
+    "wechat-native": "selected_messages_only",
+    "screenshot-ocr": "screenshots_only",
+}
+
+
 def _manifest(folder):
     path = Path(folder) / "manifest.json"
     if path.is_symlink():
@@ -33,6 +41,8 @@ def _manifest(folder):
 def _scope(meta):
     kind = str(meta.get("sourceExporter") or meta.get("source") or "").lower()
     history = meta.get("historyCompleteness")
+    if history == _VISIBLE or "mac-accessibility" in kind or "mac accessibility" in kind:
+        return _VISIBLE
     if history == "screenshots_only" or "apple vision" in kind or "screenshot" in kind:
         return "screenshots_only"
     if history == "selected_messages_only" or "wechat native" in kind or "wechat-native" in kind:
@@ -40,17 +50,22 @@ def _scope(meta):
     return "archive"
 
 
-def _selected_row(row):
+def _excerpt_scope(row):
     # Early archives may have lost their manifest. Never infer consent from
     # three display names, including those from a reviewed screenshot batch.
     source = row.get("original")
-    return isinstance(source, dict) and source.get("source") in ("wechat-native", "screenshot-ocr")
+    if isinstance(source, dict):
+        return _EXCERPTS.get(str(source.get("source", "")).lower())
+    return None
 
 
 def _group_flag(meta):
     # Native selected messages and OCR records need a separate explicit
     # confirmation. Missing identity consent is not itself group consent.
-    if _scope(meta) != "archive":
+    scope = _scope(meta)
+    if scope == _VISIBLE:
+        return meta.get("historyCompleteness") == _VISIBLE and meta.get("isGroup") is True
+    if scope != "archive":
         return meta.get("isGroup") is True
     if group_signal(meta):
         return True
@@ -89,7 +104,7 @@ def _speaker(row, scope):
         return None
     status = str(sender.get("resolutionStatus") or "").lower().strip()
     if status not in ("", "resolved"):
-        if status != "unresolved_display_name" or scope != "selected_messages_only":
+        if status != "unresolved_display_name" or scope not in ("selected_messages_only", _VISIBLE):
             return None
         sender = {"name": sender.get("name")}
     return sender_key(sender)
@@ -98,6 +113,9 @@ def _speaker(row, scope):
 def is_group_archive(folder, summary):
     """Modern exporters supply an audited flag. Only inspect rows for legacy files."""
     meta = _manifest(folder)
+    if isinstance(summary, dict) and _scope(summary) == _VISIBLE:
+        # A UI summary cannot authorize an accessibility capture on its own.
+        return meta.get("historyCompleteness") == _VISIBLE and meta.get("isGroup") is True
     choice = _group_flag(meta)
     if choice is not None:
         return choice
@@ -107,7 +125,7 @@ def is_group_archive(folder, summary):
             return choice
     people = set()
     for row in _messages(folder):
-        if _selected_row(row):
+        if _excerpt_scope(row):
             return False
         if group_signal(row, message=True):
             return True
@@ -167,10 +185,14 @@ def analyze_group(folder, stop=None):
     messages, members = {}, {}
     total = system = unknown = untimed = texts = 0
     for row in _messages(folder, stop):
-        if _selected_row(row):
+        if excerpt := _excerpt_scope(row):
             if meta.get("isGroup") is not True:
                 raise ValueError("此档案未确认为群聊")
-            scope = _scope(row["original"])
+            if excerpt == _VISIBLE and meta.get("historyCompleteness") != _VISIBLE:
+                raise ValueError("缺少 Mac 可见选段的范围标记")
+            if scope not in ("archive", excerpt):
+                raise ValueError("群聊档案的来源范围不一致")
+            scope = excerpt
         group = group or group_signal(row, message=True)
         if row.get("system") or row.get("type") == "system":
             system += 1
@@ -216,23 +238,49 @@ def analyze_group(folder, stop=None):
     ranks = {key: i for i, (key, _) in enumerate(speakers.most_common(), 1)}
     links = [{"from": ranks[source], "to": ranks[target], "count": count}
              for (source, target), count in edges.most_common()]
+    active_days = Counter(day[:7] for day in days)
     stats = {
         "messageCount": total, "textMessageCount": texts, "systemMessageCount": system,
         "activeDays": len(days), "dateRange": {"start": min(days, default=None), "end": max(days, default=None)},
         "invalidTimeCount": untimed, "weekdayHourCounts": matrix,
         "hourCounts": list(map(sum, zip(*matrix))), "weekdayCounts": list(map(sum, matrix)),
-        "monthlyCounts": [{"month": key, "count": months[key]} for key in sorted(months)],
+        "monthlyCounts": [{"month": key, "count": months[key], "activeDays": active_days[key]}
+                          for key in sorted(months)],
         "memberCount": len(speakers), "memberCounts": [speakers[key] for key in ranks],
         "unknownSenderCount": unknown, "nameOnlyCount": sum(key.startswith("name:") for key in ranks),
         "replyCandidateCount": len(refs), "replyCount": sum(edges.values()), "replyEdges": links,
         "unresolvedReplyCount": unresolved, "selfReplyCount": own,
     }
-    return _report(stats, scope, dt.datetime.now(TZ).isoformat(timespec="seconds"))
+    return _report(stats, scope, dt.datetime.now(TZ).isoformat(timespec="seconds"), meta)
 
 
-def _report(stats, scope, generated):
+def _reply_status(stats):
+    if stats["replyCount"]:
+        return "verified"
+    if not stats["replyCandidateCount"]:
+        return "missing"
+    if not stats["selfReplyCount"]:
+        return "unresolved"
+    return "self_and_unresolved" if stats["unresolvedReplyCount"] else "self_only"
+
+
+def _report(stats, scope, generated, metadata):
+    platform = metadata.get("platform")
+    history = metadata.get("historyCompleteness")
+    if scope != "archive":
+        history = scope
+    elif history not in ("partial", "complete", "unverified"):
+        history = "unknown"
+    quality = {"isGroup": True, "scope": scope, "historyCompleteness": history,
+               "platform": platform if platform in ("QQ", "WeChat") else "unknown"}
+    if scope == _VISIBLE:
+        quality["timestampPrecision"] = "second" if metadata.get("timestampPrecision") == "second" else "minute"
+        skipped = metadata.get("skippedRows")
+        if type(skipped) is int and 0 <= skipped < 2**63:
+            quality["skippedRows"] = skipped
+    stats["replyStatus"] = _reply_status(stats)
     return {"schemaVersion": 1, "relationship": "group", "relationshipLabel": "群聊", "mode": "local",
-            "generatedAt": generated, "stats": stats, "quality": {"isGroup": True, "scope": scope},
+            "generatedAt": generated, "stats": stats, "quality": quality,
             "coverage": {"sentMessageCount": 0}, "aiStatus": {"state": "not_requested"}}
 
 
@@ -257,15 +305,20 @@ def _public(report):
     for key in ("memberCounts", "hourCounts", "weekdayCounts"):
         stats[key] = list(map(_number, source[key]))
     stats["weekdayHourCounts"] = [list(map(_number, row)) for row in source["weekdayHourCounts"]]
-    stats["monthlyCounts"] = [{"month": dt.date.fromisoformat(item["month"]+"-01").isoformat()[:7],
-                               "count": _number(item["count"])} for item in source["monthlyCounts"]]
+    stats["monthlyCounts"] = []
+    for item in source["monthlyCounts"]:
+        row = {"month": dt.date.fromisoformat(item["month"]+"-01").isoformat()[:7],
+               "count": _number(item["count"])}
+        if "activeDays" in item:  # Earlier reports did not retain per-month day counts.
+            row["activeDays"] = _number(item["activeDays"])
+        stats["monthlyCounts"].append(row)
     stats["replyEdges"] = [{k: _number(item[k]) for k in ("from", "to", "count")}
                            for item in source["replyEdges"]]
     scope = report["quality"]["scope"]
-    if scope not in ("archive", "selected_messages_only", "screenshots_only"):
+    if scope not in _EXCERPTS.values():
         scope = "archive"
     generated = dt.datetime.fromisoformat(report["generatedAt"]).isoformat(timespec="seconds")
-    return _report(stats, scope, generated)
+    return _report(stats, scope, generated, report["quality"])
 
 
 def _distribution(stats):
@@ -329,17 +382,43 @@ def _network(edges):
 def _replies(stats):
     candidates = stats["replyCandidateCount"]
     known = stats["replyCount"]
+    own, unresolved = stats["selfReplyCount"], stats["unresolvedReplyCount"]
+    status = stats["replyStatus"]
+    if status == "missing":
+        return '<p>档案没有结构化的引用或回复标记。无法判断成员间是否发生过回复，因此不绘制网络。</p>'
+    if status == "unresolved":
+        return (f'<p>{candidates:,} 条消息带有引用或回复标记，均无法唯一确定双方。'
+                '没有可核实的跨成员回复，本次不绘制网络。</p>')
+    if status == "self_only":
+        return f'<p>{own:,} 条引用均为成员引用自己的消息。仅有自引用，不绘制跨成员回复网络。</p>'
+    if status == "self_and_unresolved":
+        return (f'<p>已核实的 {own:,} 条均为自引用，另有 {unresolved:,} 条无法唯一确定双方。'
+                '没有可核实的跨成员回复，本次不绘制网络。</p>')
     edges = stats["replyEdges"]
-    if not candidates:
-        return '<p>档案没有结构化的引用或回复标记。无法据此确定谁在回复谁，因此不绘制网络。</p>'
-    note = (f'<p>{candidates:,} 条消息带有引用或回复标记。其中 {known:,} 条能够确认双方，'
-            f'{stats["selfReplyCount"]:,} 条引用自己的消息，{stats["unresolvedReplyCount"]:,} 条缺少可核实的唯一对象。</p>')
-    if not edges:
-        return note + '<p>没有可核实的跨成员回复，本次不绘制网络。</p>'
+    note = (f'<p>{candidates:,} 条消息带有回复标记。其中 {known:,} 条为跨成员回复，'
+            f'{own:,} 条为自引用，{unresolved:,} 条无法唯一确定双方。</p>')
     limit = f'仅展示 {len(edges):,} 个方向中次数最多的 10 个。' if len(edges) > 10 else ""
     return (note + '<figure><div class="pair">' + _network(edges) + '</div>'
             '<figcaption><strong>图 3　明确引用与回复网络。</strong>箭头由发言者指向被回复者，'
             f'线宽随次数的平方根增加。{limit}编号与图 1 一致。</figcaption></figure>')
+
+
+def _coverage(quality):
+    platform = {"QQ": " QQ ", "WeChat": "微信", "unknown": ""}[quality["platform"]]
+    history = quality["historyCompleteness"]
+    if history == _VISIBLE:
+        precision = "秒" if quality["timestampPrecision"] == "second" else "分钟"
+        note = f'仅统计 Mac 上所选{platform}会话的可见消息，时间精确到{precision}，不能代表完整群聊。'
+        if quality.get("skippedRows"):
+            note += f'另有 {quality["skippedRows"]:,} 行无法核对，已跳过。'
+        return note
+    if history == "selected_messages_only":
+        return "只统计用户勾选的微信消息片段，可能缺少上下文。"
+    if history == "screenshots_only":
+        return "只统计已核对的截图记录，可能存在识别误差。"
+    if history == "partial":
+        return f'仅统计已导出的{platform}记录。来源标注为部分历史，可能缺少消息。'
+    return f'统计范围限于本次导入的{platform}档案，不推断未导出的记录。'
 
 
 def _render(data):
@@ -349,8 +428,7 @@ def _render(data):
     span = dates["start"] or "未记录有效日期"
     if dates["start"] and dates["start"] != dates["end"]:
         span += f' 至 {dates["end"]}'
-    scope = {"archive": "统计范围限于当前档案。", "selected_messages_only": "只统计用户勾选的微信消息片段，可能缺少上下文。",
-             "screenshots_only": "只统计已核对的截图记录，可能存在识别误差。"}[data["quality"]["scope"]]
+    scope = _coverage(data["quality"])
     timed = s["messageCount"] - s["invalidTimeCount"]
     if s["systemMessageCount"]:
         scope += f'已排除 {s["systemMessageCount"]:,} 条系统消息。'
@@ -359,8 +437,10 @@ def _render(data):
     if s["invalidTimeCount"]:
         scope += f'{s["invalidTimeCount"]:,} 条消息缺少有效时间，不计入日期与时段统计。'
     clock = circadian_chart({**s, "messageCount": timed})
-    cards = "".join(f'<div><dt>{label}</dt><dd>{s[key]:,}</dd></div>' for key, label in (
-        ("messageCount", "非系统消息"), ("memberCount", "可区分发言者"), ("activeDays", "活跃天数"), ("replyCount", "跨成员回复")))
+    replies = f'{s["replyCount"]:,}' if s["replyStatus"] in ("verified", "self_only") else "未知"
+    cards = "".join(f'<div><dt>{label}</dt><dd>{value}</dd></div>' for label, value in (
+        ("非系统消息", f'{s["messageCount"]:,}'), ("可区分发言者", f'{s["memberCount"]:,}'),
+        ("活跃天数", f'{s["activeDays"]:,}'), ("已核实跨成员回复", replies)))
     has_network = "network-page" if s["replyEdges"] else ""
     names = (f'其中 {s["nameOnlyCount"]:,} 位只能按昵称区分，同名或改名可能使人数偏低或偏高。'
              if s["nameOnlyCount"] else "")

@@ -14,6 +14,10 @@
     <link rel="stylesheet" href="/intake.css" />
     <link rel="stylesheet" href="/history.css" />
     <link rel="stylesheet" href="/evidence.css" />
+    <link rel="stylesheet" href="/sessions.css" />
+    <link rel="stylesheet" href="/qq-sessions.css" />
+    <script src="/qq-sessions.js" defer></script>
+    <script src="/sessions.js" defer></script>
     <script src="/history.js" defer></script>
     <script src="/evidence.js" defer></script>
     <script src="/intake.js" defer></script>
@@ -205,6 +209,11 @@
         </div>
         <div class="layout" id="export-view">
           <form id="export-form" class="form-column">
+            <aside id="pending-banner" hidden>
+              <div><strong>有一份档案待确认本人</strong><p id="pending-meta"></p></div>
+              <button type="button" class="button secondary small" id="pending-restore">继续分析</button>
+              <button type="button" class="text-button" id="pending-clear">移除待办</button>
+            </aside>
             <section class="card source-card">
               <div class="card-heading">
                 <h2>
@@ -232,6 +241,14 @@
                   </span>
                   微信
                   <svg class="selection-check"><use href="#i-check" /></svg>
+                </button>
+              </div>
+              <div class="session-entries" id="session-entries">
+                <button type="button" id="client-list" aria-haspopup="dialog" hidden>
+                  <svg><use href="#i-chat" /></svg><span id="client-title">从当前窗口选会话</span>
+                </button>
+                <button type="button" id="folder-list" aria-haspopup="dialog">
+                  <svg><use href="#i-folder" /></svg>从导出目录选会话
                 </button>
               </div>
               <details id="wechat-native-guide" class="connection-guide" hidden>
@@ -385,6 +402,8 @@
                     <span id="qq-inline-hint">准备完成后扫码登录，自动加载会话。</span>
                     <button type="button" class="text-button" data-help="qq">查看 QQ 使用步骤</button>
                   </p>
+                  <button id="qq-cancel" type="button" class="text-button" hidden>停止等待 QQ 连接</button>
+                  <p class="field-hint" id="qq-list-warning" role="status" hidden></p>
                   <label class="only-messages">
                     <input id="qq-messages-only" type="checkbox" />
                     <span><strong>仅导出消息</strong><small>跳过媒体下载，保留文字和附件提示，适合先做分析。</small></span>
@@ -725,6 +744,8 @@
                 <h3 id="flow-identity-title">哪位是你？</h3>
                 <p class="field-hint">这份记录没有明确标出本人，选一次就能继续。</p>
                 <div id="flow-people"></div>
+                <button type="button" class="text-button" id="pending-save">保存这一步，稍后继续</button>
+                <p class="field-hint" id="pending-hint">仅在本机保留一条待办，包含档案位置。下次打开仍需核对本人。</p>
                 <p id="flow-error" class="field-hint" role="alert" hidden></p>
               </section>
               <section id="flow-success" hidden>
@@ -835,11 +856,18 @@
               </span>
             </div>
             <p id="shot-capability" class="field-hint">正在检查本地识别组件…</p>
+            <div class="shot-region" id="shot-region" hidden>
+              <button type="button" class="button secondary small" id="shot-capture">框选聊天区域</button>
+              <button type="button" class="text-button" id="shot-discard" hidden>清除本批截图</button>
+              <p class="field-hint">先把聊天窗口放在旁边。拖动框选完整气泡，按 Esc 取消。系统可能要求屏幕录制权限。请勿按住 Control，以免系统将截图复制到剪贴板。</p>
+            </div>
             <label class="label" for="shot-files">选择 PNG / JPEG 图片（每批最多 30 张，每张 8 MB）</label>
             <input type="file" id="shot-files" accept="image/png,image/jpeg" multiple />
             <p class="field-hint">
               请按从旧到新的顺序截取完整气泡，适当保留重叠消息。默认按文件名排序，识别后可调整截图顺序。先用两三张试试。
             </p>
+            <label class="label" for="shot-platform">截图来源</label>
+            <select id="shot-platform"><option value="WeChat">微信</option><option value="QQ">QQ</option></select>
             <div class="shot-identities">
               <label>
                 档案名称
@@ -1321,8 +1349,10 @@
               <ol>
                 <li>在“聊天导出”选择 QQ 或微信。电脑上要有你自己的聊天记录；手机历史消息不会自动全部出现在电脑。</li>
                 <li>
-                  Mac
-                  微信选“微信官方导出”，按指引操作，完成后在电脑微信查看。其他来源按连接说明准备；已经有兼容文件的，选择“整合已有导出”，继续以下归档步骤。
+                  Mac 可点“从微信窗口选会话”或“从 QQ 窗口选会话”，打开客户端并按需允许辅助功能。点会话会切换窗口，核对范围和身份后就能生成本次可见选段的离线报告。
+                </li>
+                <li>
+                  想分析更多消息时，QQ 可以连接本机导出服务。已有文件可直接拖入，或点“从导出目录选会话”。手机微信迁移到电脑的记录由微信管理。
                 </li>
                 <li>选择好友或填写好友备注，再选择日期和保存位置。第一次建议先导出几天，确认结果。</li>
                 <li>在“本次任务”选关系视角，点“导出并生成报告”或“整合并生成报告”。只想留存记录时选“仅保存档案”。</li>
@@ -1445,6 +1475,9 @@
             </article>
             <article class="card help-topic" id="help-permissions" data-help-topic="permissions" tabindex="-1">
               <span class="help-number">04 / 系统设置</span>
+              <h2>从窗口选会话需要什么权限？</h2>
+              <p>第一次在 Mac 上从窗口读取时，点“请求辅助功能权限”，在系统设置的“隐私与安全性 → 辅助功能”允许系统列出的应用，再回来刷新会话。不使用时可在同一处撤销。</p>
+              <p>请展开客户端主窗口，确保会话名称和消息可见。同名或截断的会话可能不会列出。若微信或 QQ 没有提供明确时间、发送者和文字，请改用文件。双人私聊还可在“截图导入”里框选聊天区域，补齐可核对的时间与身份。</p>
               <h2>Mac 微信官方导出需要授权工具吗？</h2>
               <p>
                 传输由手机微信和电脑微信完成，ChatArchiveTool
@@ -1758,5 +1791,49 @@
         <p>可以关闭这个窗口。下次重新打开 ChatArchiveTool 继续使用。</p>
       </div>
     </div>
+    <dialog id="sessions-dialog" aria-labelledby="sessions-title" aria-describedby="sessions-guide">
+      <header class="dialog-heading">
+        <div><h2 id="sessions-title">选择会话</h2><p id="sessions-guide"></p></div>
+        <button type="button" id="sessions-close" class="close-dialog" aria-label="关闭会话选择">×</button>
+      </header>
+      <p id="sessions-note" role="status" hidden></p>
+      <section id="sessions-choices" hidden>
+        <input type="search" id="sessions-search" placeholder="搜索会话名、平台或群聊" aria-label="搜索会话" autocomplete="off" />
+        <div id="sessions-items"></div>
+        <p class="field-hint" id="sessions-count"></p>
+      </section>
+      <section id="sessions-review" hidden>
+        <h3 id="sessions-contact"></h3>
+        <p id="sessions-coverage" class="field-hint"></p>
+        <div id="sessions-identify">
+          <label for="sessions-self" class="label">哪位是你？</label>
+          <select id="sessions-self"></select>
+        </div>
+        <label class="check-row" id="sessions-is-group">
+          <input type="checkbox" id="sessions-group" autocomplete="off" />
+          <span>这是同一个群聊，生成匿名群聊统计。</span>
+        </label>
+        <div id="sessions-private">
+          <div><label class="label" for="client-role">关系视角</label><select id="client-role"></select></div>
+          <div id="client-self-role-picker">
+            <label class="label" for="client-self-role">我的角色</label><select id="client-self-role"></select>
+            <small class="field-hint" id="client-self-role-hint"></small>
+          </div>
+        </div>
+        <div class="sessions-location">
+          <span id="sessions-save-location" class="field-hint"></span>
+          <button type="button" class="text-button" id="sessions-location">更改位置</button>
+        </div>
+        <button type="button" id="sessions-start" class="button primary full">确认私聊并生成离线报告</button>
+      </section>
+      <div class="sessions-tools">
+        <button type="button" id="sessions-request" class="button primary small" hidden>请求辅助功能权限</button>
+        <button type="button" id="sessions-retry" class="button secondary small">刷新会话</button>
+        <button type="button" id="sessions-share" class="text-button" hidden>使用微信分享</button>
+        <button type="button" id="sessions-shots" class="text-button" hidden>改用截图识别</button>
+        <button type="button" id="sessions-files" class="text-button">选择聊天文件</button>
+        <button type="button" id="sessions-folders" class="text-button">选择导出目录</button>
+      </div>
+    </dialog>
   </body>
 </html>

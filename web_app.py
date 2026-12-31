@@ -12,6 +12,8 @@ from relationship_report import write_report
 from report_flow import ExportReport, saved_group, check_group_stamp
 from report_history import ReportHistory
 from file_intake import FileIntake
+from session_workspace import SessionWorkspace, public_qq_sessions
+import mac_sessions
 from evidence import EvidenceIndex
 from group_report import analyze_group, write_group_report
 from relationship_roles import public_roles
@@ -24,7 +26,8 @@ DEMO_SOURCE = ROOT / 'examples' / 'synthetic-chat' / 'messages.jsonl'
 WEB_ASSETS = ('style.css', 'app.js', 'analysis.js', 'screenshots.js', 'workspace.js',
               'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css',
               'flow.js', 'flow.css', 'roles.js', 'roles.css', 'intake.js', 'intake.css',
-              'evidence.js', 'evidence.css', 'history.js', 'history.css')
+              'evidence.js', 'evidence.css', 'history.js', 'history.css',
+              'qq-sessions.js', 'qq-sessions.css', 'sessions.js', 'sessions.css')
 ONBOARDING_FILE = 'onboarding.local.json'
 # Version the tour separately from app releases. No session or user data is persisted.
 ONBOARDING_MARKER = b'{"completedVersion":1}\n'
@@ -80,6 +83,10 @@ class Controller:
   self.screenshots=screenshot_import.ScreenshotImport()
   self.history=ReportHistory(data_root(ROOT))
   self.intake=FileIntake()
+  self.workspace=SessionWorkspace(data_root(ROOT))
+  self.qq_public=[]
+  self.qq_revision=0
+  self.qq_address=None
   self.evidence=None
   self.state={'busy':False,'operation':None,'status':'ready','stage':'准备好后，开始创建你的聊天档案。','progress':None,'messageCount':None,'voiceCount':None,'result':False,'summary':None,'connection':'未连接','wechatSupported':wechat_supported(),'wechatReady':wechat_supported() and (runtime_path()/'wechatauto').exists()}
   self.state.update(desktop_exporters.status(),**native_share.share_status())
@@ -92,11 +99,23 @@ class Controller:
    except Exception:pass
  def snapshot(self):
   with self.lock:
+   if not self.state.get('localIO'):self.workspace.clients.expire()
    if self.analysis_preview is not None and time.monotonic()-self.analysis_preview['created']>900:
     self.analysis_preview=None
    self.state.update(desktop_exporters.status(),**native_share.share_status())
    if sys.platform=='darwin':self.state['wechatReady']=desktop_exporters.status().get('wechatReady',False)
-  with self.lock:return {**self.state,'reportFlow':self.flow.public() if self.flow else None,'logs':list(self.logs),'sessions':[{'index':i,'name':str(c.get('remark') or c.get('name') or c.get('peerName') or c['peerUid']),'kind':'群聊' if int(c['chatType'])==2 else '私聊'} for i,c in enumerate(self.sessions)]}
+   return {**self.state,'reportFlow':self.flow.public() if self.flow else None,'logs':list(self.logs),
+           'sessions':self.qq_public,'sessionsRevision':self.qq_revision}
+ def set_qq_sessions(self,address,token,sessions,client):
+  visible=public_qq_sessions(sessions)
+  with self.lock:
+   if self.state.get('operation')=='connect' and self.stop.is_set():raise Cancelled('已停止连接 QQ。')
+   self.token=token;self.sessions=sessions;self.qq_public=visible
+   self.qq_revision+=1;self.qq_address=address.rstrip('/')
+   hint='已连接 QQ，选择好友或群聊即可导出。' if sessions else '暂时没有可用会话，请检查是否登录后刷新。'
+   warnings=getattr(client,'session_warnings',())
+   self.state.update(connection=f'已连接 · {len(sessions)} 个会话',status='connected',stage=hint,
+                     qqWarnings=list(warnings) if isinstance(warnings,tuple) else [])
  def log(self,message):
   with self.lock:
    self.seq+=1;self.logs.append({'id':self.seq,'time':datetime.datetime.now().strftime('%H:%M:%S'),'text':str(message)});self.logs=self.logs[-160:]
@@ -113,6 +132,9 @@ class Controller:
  def launch(self,operation,job):
   with self.lock:
    if self.state['busy']:raise ValueError('已有任务正在运行，请等待完成或停止任务')
+   if operation=='connect':
+    self.sessions=[];self.qq_public=[];self.qq_address=''
+    self.state.update(connection='正在连接…',qqWarnings=[])
    self.stop.clear();self.state.update(busy=True,operation=operation,status='running',stage='正在准备，请稍候。',progress=None)
    if operation not in ('connect','analyze','report'):self.state.update(messageCount=None,voiceCount=None)
   def run():
@@ -135,8 +157,8 @@ class Controller:
   token=payload.get('token') or desktop_exporters.refresh_qce_token() or self.token
   client=QCE(payload.get('address') or 'http://127.0.0.1:40653',token)
   def job():
-   sessions=client.sessions()
-   with self.lock:self.token=token;self.sessions=sessions;self.state.update(connection=f'已连接 · {len(sessions)} 个会话',status='connected',stage='选择一个好友或群聊，即可开始导出。')
+   sessions=client.sessions(stop=self.stop)
+   self.set_qq_sessions(payload.get('address') or 'http://127.0.0.1:40653',token,sessions,client)
    self.log(f'已读取 {len(sessions)} 个会话')
   self.launch('connect',job)
  @contextmanager
@@ -189,6 +211,7 @@ class Controller:
    if self.state['busy'] or self.flow is None:raise ValueError('任务已变化，请查看当前导出结果')
    flow,target,summary=self.flow,self.last,self.state['summary']
    identity=flow.resume(p,target)
+   self.workspace.consume_saved(self,flow)
    self.launch('report',lambda:flow.run(self,target,summary,identity))
  def start(self,p):
   flow=ExportReport.from_payload(p.get('reportFlow'))
@@ -217,11 +240,17 @@ class Controller:
    index=p.get('session')
    with self.lock:
     if type(index) is not int or not 0<=index<len(self.sessions):raise ValueError('请先连接QQ并选择好友或群聊')
+    if self.qq_public:
+     if p.get('sessionKey')!=self.qq_public[index]['key']:
+      raise ValueError('会话列表已更新，请重新选择 QQ 会话。')
+     if (p.get('address') or 'http://127.0.0.1:40653').rstrip('/')!=self.qq_address or (p.get('token') and p['token']!=self.token):
+      raise ValueError('连接信息已改变，请重新连接并选择 QQ 会话。')
     peer=dict(self.sessions[index])
    client=QCE(p.get('address') or 'http://127.0.0.1:40653',p.get('token') or self.token)
    if roaming and (int(peer['chatType'])!=1 or len(filters)!=2):raise ValueError('私聊漫游需要填写完整日期范围')
    identity=[platform,peer['chatType'],peer['peerUid'],filters]
    if messages_only:identity.append('messages-only')
+   if roaming:identity.append('roaming')
   elif mode=='direct':
    require_wechat_support()
    if not keyword:raise ValueError('请填写微信好友准确备注、昵称或群名')
@@ -246,6 +275,11 @@ class Controller:
     a,b=client.export(peer,target,filters,self.log,self.stop,roaming,**options) if client else (src,media)
     summary=bundle(a,b,target,model,transcribe,self.log,self.stop,
                    **({'group_chat':True} if peer and int(peer['chatType'])==2 else {}))
+    if client and getattr(client,'roaming_partial',False) is True:
+     from core import write_json
+     summary['historyCompleteness']='partial'
+     summary.setdefault('warnings',[]).append('QQ 漫游仅返回了部分结果，本次报告只覆盖收到的消息。')
+     write_json(target/'manifest.json',summary)
    stage='聊天档案已保存，可另存为 TXT 或 CSV，也可以继续分析。'
    if summary.get('isGroup') is True:
     stage='群聊档案已保存，可在「关系分析」中读取并生成群聊报告。'
@@ -436,7 +470,7 @@ class Controller:
     stage='微信本地读取连接已验证，请填写联系人或群名并开始导出。'
    self.log(stage)
    with self.lock:self.state.update(status='ready',stage=stage,progress=None)
-  self.launch('component',job)
+  self.launch('connect' if action=='prepare-qq' else 'component',job)
  def prepare_qq(self,payload):
   address=payload.get('address') or 'http://127.0.0.1:40653'
   QCE(address)  # Validate before installing or starting anything.
@@ -447,7 +481,7 @@ class Controller:
    desktop_exporters.install_component('qce',self.log,self.stop)
    desktop_exporters.check_stop(self.stop)
    desktop_exporters.start_qce()
-  self.log('请在打开的 QQ 导出窗口扫码登录。工具会自动读取会话，无需再点连接；可点击停止。')
+  self.log('正在连接 QQ。若客户端要求扫码，登录后会自动显示会话。')
   deadline=time.monotonic()+180
   while time.monotonic()<deadline:
    desktop_exporters.check_stop(self.stop)
@@ -459,17 +493,17 @@ class Controller:
     if health.get('online') is False:
      self.log('QQ 导出服务已启动，账号尚未登录。请在导出窗口完成扫码。')
      self.stop.wait(2);continue
-    sessions=client.sessions()
+    client.timeout=15
+    sessions=client.sessions(stop=self.stop,force_refresh=True)
+   except Cancelled:raise
    except QCEError as error:
-    if error.status in (401,403,409):raise
+    if error.status not in (503,504):raise
     self.stop.wait(2);continue
-   except (RuntimeError,OSError,ValueError):
+   except (RuntimeError,OSError):
     self.stop.wait(2)
     continue
    desktop_exporters.check_stop(self.stop)
-   with self.lock:
-    self.token=token;self.sessions=sessions
-    self.state.update(connection=f'已连接 · {len(sessions)} 个会话',status='connected',stage='已连接 QQ，选择好友或群聊即可导出。')
+   self.set_qq_sessions(address,token,sessions,client)
    return
   raise ValueError('等待 QQ 登录超时。请打开导出终端查看二维码；完成扫码后再点击连接。若终端已经退出，请先完全退出普通 QQ，再准备并连接。')
  def cancel(self):
@@ -479,7 +513,7 @@ class Controller:
    if self.state.get('localIO'):
     self.stop.set()
     return
-   if self.state['operation']=='connect':raise ValueError('会话读取中，请稍候')
+   if self.state['operation']=='connect':self.state['connection']='已停止连接'
    self.stop.set();self.state.update(status='stopping',stage='正在结束当前阶段，请稍候。已完成的档案会保留。')
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -487,6 +521,8 @@ class LocalHTTPServer(ThreadingHTTPServer):
   super().server_close()
   controller=getattr(self,'controller',None)
   if controller is not None:
+   controller.workspace.clients.clear()
+   controller.workspace.folders.clear()
    controller.intake.close()
    controller.screenshots.close()
  def server_bind(self):
@@ -515,6 +551,7 @@ def make_server(controller=None,port=0):
    elif path[1:] in WEB_ASSETS and path.startswith('/'):
     f=ROOT/'web'/path[1:];self.send(200,f.read_bytes(),'text/css; charset=utf-8' if path.endswith('css') else 'text/javascript; charset=utf-8')
    elif path=='/api/state' and self.authenticated():self.send(200,controller.snapshot())
+   elif path=='/api/pending' and self.authenticated():self.send(200,{'pending':controller.workspace.pending.info()})
    elif path=='/api/history' and self.authenticated():
     try:self.send(200,{'entries':controller.history.entries()})
     except (ValueError,OSError):self.send(400,{'error':'无法读取本机历史，请检查应用数据目录。'})
@@ -528,7 +565,7 @@ def make_server(controller=None,port=0):
      self.send(200,controller.history.read_html(match[1]),'text/html; charset=utf-8',archive=True)
     except (ValueError,OSError):self.send(404,{'error':'这份报告已移除、移动或发生变化。'})
    elif path=='/api/diagnostics' and self.authenticated():self.send(200,desktop_exporters.diagnostics())
-   elif path=='/api/config' and self.authenticated():self.send(200,{'relationshipRoles':public_roles(),'onboardingSeen':onboarding_seen(),'demoArchive':str(DEMO_SOURCE) if DEMO_SOURCE.is_file() else '', 'screenshotAvailable':screenshot_import.capability(),'output':str(data_root(ROOT)/'exports'),**desktop_exporters.status(),**native_share.share_status(),'wechatSupported':wechat_supported(),'voiceAvailable':voice_available(),'model':model_path(),'address':'http://127.0.0.1:40653','tokenDetected':bool(controller.token),'wechatReady':controller.state['wechatReady']})
+   elif path=='/api/config' and self.authenticated():self.send(200,{'macSessions':mac_sessions.available(),'relationshipRoles':public_roles(),'onboardingSeen':onboarding_seen(),'demoArchive':str(DEMO_SOURCE) if DEMO_SOURCE.is_file() else '', 'screenshotAvailable':screenshot_import.capability(),'output':str(data_root(ROOT)/'exports'),**desktop_exporters.status(),**native_share.share_status(),'wechatSupported':wechat_supported(),'voiceAvailable':voice_available(),'model':model_path(),'address':'http://127.0.0.1:40653','tokenDetected':bool(controller.token),'wechatReady':controller.state['wechatReady']})
    elif path.startswith('/archive/') or path.startswith('/analysis/'):
     cookie=self.headers.get('Cookie','')
     analysis_route=path.startswith('/analysis/')
@@ -559,6 +596,8 @@ def make_server(controller=None,port=0):
     if not 0<length<=limit or self.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError('请求格式不正确')
     p=json.loads(self.rfile.read(length));path=urllib.parse.urlsplit(self.path).path
     if not isinstance(p,dict):raise ValueError('请求格式不正确')
+    if path.startswith(('/api/sessions/','/api/pending/')):
+     self.send(200,controller.workspace.handle(controller,path[5:],p));return
     if path=='/api/intake/inspect':
      if set(p)!={'path'} or not isinstance(p['path'],str) or not p['path'].strip():
       raise ValueError('请选择聊天文件或文件夹')
@@ -570,9 +609,17 @@ def make_server(controller=None,port=0):
      if path=='/api/history/compare' and set(p) in ({'id'},{'id','otherId'}):
       self.send(200,controller.history.compare(p['id'],p.get('otherId')));return
      if path=='/api/history/forget' and set(p)=={'id'}:controller.history.forget(p['id'])
+     elif path=='/api/history/alias' and set(p)=={'id','alias'}:controller.history.rename(p['id'],p['alias'])
      elif path=='/api/history/clear' and not p:controller.history.clear()
      else:raise ValueError('无效的报告历史操作')
      self.send(200,{'entries':controller.history.entries()});return
+    if path=='/api/screenshots/capture':
+     if set(p)!={'generation'} or not screenshot_import.capability():
+      raise ValueError('请使用包含截图识别的 Mac 桌面包，或选择已有截图。')
+     from mac_capture import capture_region
+     with controller.local_io('capture'):
+      result=controller.screenshots.capture(p,capture_region,controller.stop)
+     self.send(200,result);return
     if path.startswith('/api/screenshots/'):
      flow=ExportReport.from_payload(p.pop('reportFlow',None),'screenshots') if path.endswith('/export') else None
      with controller.lock:

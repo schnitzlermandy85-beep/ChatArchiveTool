@@ -1,5 +1,36 @@
 'use strict';
 
+// Only numeric anchor positions and choice codes survive closing the dialog.
+// The same excerpt can support two observations, each with its own judgment.
+const reviewEvidenceAnchor = (() => {
+  const marks = new Map();
+  let owner, watcher;
+  function reset() {
+    marks.clear();
+    owner = null;
+    clearInterval(watcher);
+  }
+  window.addEventListener('pagehide', reset);
+  return (ticket, anchor, choice) => {
+    if (owner && owner !== ticket) reset();
+    if (choice !== undefined) {
+      if (marks.get(anchor) === choice) marks.delete(anchor);
+      else marks.set(anchor, choice);
+      if (!marks.size) reset();
+      else if (!owner) {
+        owner = ticket;
+        // The report can also change while the evidence dialog is closed.
+        watcher = setInterval(() => {
+          if (!state.evidenceAvailable || owner !== state.evidenceId) reset();
+        }, 500);
+      }
+    }
+    let pending = 0;
+    for (const value of marks.values()) if (value !== 0) pending++;
+    return { selected: marks.get(anchor), marked: marks.size, pending };
+  };
+})();
+
 // Only this explicit action fetches excerpts. Keep them out of global state,
 // navigation, the history pane and the report's print/export path.
 async function openEvidence() {
@@ -31,7 +62,7 @@ async function openEvidence() {
   title.id = 'evidence-title';
   const close = button('evidence-close', '×', 'close-dialog');
   close.setAttribute('aria-label', '关闭并清除显示的片段');
-  const note = element('p', '', '片段已尽量脱敏，仍可能含私人信息。仅在本机回看，不随报告保存。');
+  const note = element('p', '', '脱敏片段仍可能含私人信息。标记仅在本页有效，刷新或切换报告后清除。');
   note.id = 'evidence-note';
   header.append(title, element('span', 'evidence-local', '仅本机'), close, note);
 
@@ -50,8 +81,30 @@ async function openEvidence() {
   list.id = 'evidence-messages';
   list.tabIndex = 0;
   list.setAttribute('aria-label', '关联消息及同一会话段的前后文');
-  const explanation = element('footer', 'evidence-explanation', '正在读取本机片段…');
-  dialog.append(header, tools, list, explanation);
+  const footer = element('footer');
+  const review = element('div', 'evidence-review');
+  review.hidden = true;
+  const progress = element('div', 'evidence-progress');
+  progress.setAttribute('role', 'status');
+  const marked = element('span');
+  const pending = element('strong');
+  pending.id = 'evidence-pending';
+  pending.title = '标记为「可能误读」或「信息不足」的条目';
+  progress.append(marked, pending);
+  const choices = element('div', 'evidence-choices');
+  choices.setAttribute('role', 'group');
+  choices.setAttribute('aria-label', '标记当前依据，再次点击同一项可撤销');
+  const controls = ['符合', '可能误读', '信息不足'].map((label, index) => {
+    const control = button('evidence-mark-' + index, label, 'evidence-mark');
+    control.title = '再次点击可撤销';
+    control.addEventListener('click', () => updateReview(index));
+    choices.append(control);
+    return control;
+  });
+  review.append(progress, choices);
+  const explanation = element('p', 'evidence-explanation', '正在读取本机片段…');
+  footer.append(review, explanation);
+  dialog.append(header, tools, list, footer);
   document.body.append(dialog);
 
   let data = null;
@@ -87,6 +140,17 @@ async function openEvidence() {
     if (event.target === dialog) clear();
   });
 
+  function updateReview(choice) {
+    if (!current()) return clear();
+    const anchor = select.value + '/' + position;
+    const status = reviewEvidenceAnchor(ticket, anchor, choice);
+    controls.forEach((control, i) => control.setAttribute('aria-pressed', String(status.selected === i)));
+    const total = data.groups.reduce((sum, group) => sum + group.anchors.length, 0);
+    marked.textContent = '已标记 ' + status.marked + ' / ' + total;
+    pending.textContent = '待复核 ' + status.pending;
+    pending.classList.toggle('flagged', status.pending > 0);
+  }
+
   function show(index) {
     if (!current()) return clear();
     const group = data.groups[select.value];
@@ -116,11 +180,13 @@ async function openEvidence() {
       rows.append(row);
     }
     list.replaceChildren(rows);
+    updateReview();
     explanation.textContent = [
       data.minutePrecision ? '北京时间，精确到分钟。' : '北京时间。',
       '同一会话段内前后各取至多两条。',
       group.total > group.anchors.length ? '本项仅列前四条引用。' : '',
       data.ai ? '引用用于核对语境，不能证明 AI 的解释正确。' : '统计依据为所选记录，示例仅供核对语境。',
+      '再次点选可撤销标记。',
     ].join('');
     // Scroll inside the dialog only. For a long quote keep its beginning visible.
     const middle = Math.max(0, (list.clientHeight - highlighted.offsetHeight) / 2);
@@ -155,6 +221,7 @@ async function openEvidence() {
       if (section.childElementCount) select.append(section);
     }
     tools.hidden = false;
+    review.hidden = false;
     show(0);
   } catch {
     if (!disposed) {

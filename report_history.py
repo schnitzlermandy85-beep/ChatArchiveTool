@@ -1,6 +1,7 @@
 """Local report bookmarks. Never cache the conversation or the report body."""
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import hashlib
 import hmac
@@ -11,6 +12,7 @@ import re
 import secrets
 import tempfile
 import threading
+import unicodedata
 
 from relationship_roles import RELATIONSHIPS, selected_self_role
 
@@ -18,6 +20,8 @@ from relationship_roles import RELATIONSHIPS, selected_self_role
 _LOCK = threading.RLock()
 _PUBLIC = ("id", "label", "generatedAt", "mode", "messageCount", "activeDays", "start", "end")
 _CATEGORIES = ("positive", "negative", "mixed", "unmarked")
+_SCOPES = ("selected_messages_only", "screenshots_only", "visible_messages_only",
+           "partial", "unverified", "unknown", "complete")
 _UNAVAILABLE = "报告文件已移走、损坏或发生变化，请重新生成报告。"
 _BAD_INDEX = "历史索引无法验证，请清空索引后重试。报告文件不会被删除。"
 _BAD_MONTH = "月度统计不完整或不一致，无法可靠对比。"
@@ -27,6 +31,59 @@ def _count(value):
     if type(value) is not int or not 0 <= value < 2**63:
         raise ValueError
     return value
+
+
+def _alias(value):
+    # Names are local annotations, never replacements for participant names.
+    # Allow joined emoji while excluding control characters and bidi overrides.
+    if not isinstance(value, str) or any(
+            not ch.isprintable() and ch not in "\u200c\u200d" for ch in value):
+        raise ValueError("别名只能包含单行可见文字。")
+    value = unicodedata.normalize("NFC", value.strip())
+    if len(value) > 40 or (value and not value.strip("\u200c\u200d ")):
+        raise ValueError("别名请使用 1 至 40 个可见字符。")
+    return value
+
+
+def _overlap(first, second):
+    """Intersect inclusive sample date ranges, not messages or active days."""
+    reports = (first, second)
+    result = {"status": "unknown", "start": None, "end": None, "days": None}
+    if any(not s["start"] or not s["end"] or s["start"] > s["end"] for s in reports):
+        return result
+    start = max(s["start"] for s in reports)
+    end = min(s["end"] for s in reports)
+    if start > end:
+        return {**result, "status": "disjoint", "days": 0}
+    days = (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days + 1
+    return {"status": "overlap", "start": start, "end": end, "days": days}
+
+
+def _origin(report):
+    # Keep metadata from older reports useful without reflecting arbitrary
+    # source labels, filenames, participant names or embedded comments.
+    quality = report.get("quality") or {}
+    if not isinstance(quality, dict):
+        quality = {}
+    scope = quality.get("historyCompleteness") or quality.get("scope")
+    platform = quality.get("platform")
+    return {"historyCompleteness": scope if scope in _SCOPES else "unknown",
+            "platform": platform if platform in ("QQ", "WeChat") else "unknown"}
+
+
+def _daily_totals(stats):
+    """Old pair reports carry daily counts. Use only complete, unique days."""
+    totals = {}
+    seen = set()
+    for row in stats.get("dailyCounts") or []:
+        day = row["date"]
+        if day in seen or dt.date.fromisoformat(day).isoformat() != day:
+            raise ValueError
+        seen.add(day)
+        amount = _count(row["count"])
+        messages, days = totals.get(day[:7], (0, 0))
+        totals[day[:7]] = (messages + amount, days + int(amount > 0))
+    return totals
 
 
 def _metadata(report):
@@ -70,10 +127,21 @@ def _monthly(report):
     try:
         stats = report["stats"]
         volume = by_month(stats.get("monthlyCounts", []))
+        daily = _daily_totals(stats)
         sentiment = by_month(report.get("sentiment", {}).get("monthly", []))
         rows = []
         for month in sorted(volume):
             amount = _count(volume[month]["count"])
+            messages, active = daily.get(month, (None, None))
+            if messages != amount:
+                active = None
+            if volume[month].get("activeDays") is not None:
+                declared = _count(volume[month]["activeDays"])
+                last_day = calendar.monthrange(int(month[:4]), int(month[5:]))[1]
+                if (declared > min(last_day, amount) or bool(declared) != bool(amount)
+                        or (active is not None and active != declared)):
+                    raise ValueError
+                active = declared
             total = counts = None
             if month in sentiment:
                 source = sentiment[month]
@@ -82,7 +150,8 @@ def _monthly(report):
                 if sum(counts.values()) != total or total > amount:
                     raise ValueError
             if amount:
-                rows.append({"month": month, "messageCount": amount, "textCount": total, "counts": counts})
+                rows.append({"month": month, "messageCount": amount, "activeDays": active,
+                             "textCount": total, "counts": counts})
         if sum(row["messageCount"] for row in rows) > stats["messageCount"]:
             raise ValueError
         return rows
@@ -149,7 +218,10 @@ def _signature(key, items):
 
 
 def _public(item, available=True):
-    return {**{key: item[key] for key in _PUBLIC}, "available": available}
+    result = {**{key: item[key] for key in _PUBLIC}, "available": available}
+    if item.get("alias"):
+        result["alias"] = item["alias"]
+    return result
 
 
 class ReportHistory:
@@ -228,6 +300,18 @@ class ReportHistory:
     def read_html(self, id):
         return self._verified(id)[1]
 
+    def rename(self, id, alias):
+        """Update only the signed local bookmark. Empty text clears its alias."""
+        value = _alias(alias)
+        with _LOCK:
+            items = self._load()
+            item = self._find(items, id)
+            if value:
+                item["alias"] = value
+            else:
+                item.pop("alias", None)
+            self._save(items)
+
     def forget(self, id):
         with _LOCK:
             items = self._load()
@@ -250,15 +334,20 @@ class ReportHistory:
         series = []
         for item in selected:
             _, _, raw = _artifacts(Path(item["folder"]), item["files"])
-            series.append({**_public(item), "monthly": _monthly(json.loads(raw))})
+            report = json.loads(raw)
+            series.append({**_public(item), **_origin(report), "monthly": _monthly(report)})
         limitations = [
             "仅列出档案中有消息的自然月。首尾月可能不完整，缺失月份不补值，也不能证明没有联系。",
-            "情感构成以当月有效文字为分母。未标记不等于中性，词句线索不能判断真实情绪或关系好坏。",
+            "活跃天数按当月至少有一条消息的日期计数。来源完整性沿用原档案标记。",
         ]
+        if any(item["label"] != "群聊" for item in series):
+            limitations.append("情感构成以当月有效文字为分母。未标记不等于中性，词句线索不能判断真实情绪或关系好坏。")
         if any(item["label"] == "群聊" for item in series):
-            limitations.append("群聊只比较消息量，不计算成员情感构成。")
+            limitations.append("群聊只比较消息量与活跃天数，不计算成员情感构成。")
         if any(sum(row["messageCount"] for row in item["monthly"]) < item["messageCount"] for item in series):
             limitations.append("部分消息无法归入月份，月度合计小于报告总量。")
+        result = {"series": series, "limitations": limitations}
         if len(series) > 1:
-            limitations.append("不同报告的成员、覆盖时间和样本可能不同或重叠。未核对身份，不合并计数。")
-        return {"series": series, "limitations": limitations}
+            result["overlap"] = _overlap(*series)
+            limitations.append("日期重叠仅指两份样本首尾日期的交集。未核对成员身份或重复消息，不合并计数。")
+        return result

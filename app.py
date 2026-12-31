@@ -68,7 +68,8 @@ def main():
                          'web/export.js', 'web/export.css', 'web/import.js', 'web/import.css',
                          'web/flow.js', 'web/flow.css', 'web/roles.js', 'web/roles.css',
                          'web/intake.js', 'web/intake.css', 'web/evidence.js', 'web/evidence.css',
-                         'web/history.js', 'web/history.css', 'web/group-report.css'):
+                         'web/history.js', 'web/history.css', 'web/group-report.css',
+                         'web/qq-sessions.js', 'web/qq-sessions.css', 'web/sessions.js', 'web/sessions.css'):
             if not (ROOT / relative).is_file():
                 raise RuntimeError('Missing ' + relative + '. Extract the entire ZIP before launching ChatArchiveTool.')
         shared = ROOT.parent.parent / 'work/voice-runtime'

@@ -64,6 +64,7 @@ def main():
             for script in ('app.js', 'workspace.js', 'analysis.js', 'screenshots.js', 'style.css',
                            'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css',
                          'flow.js', 'flow.css', 'roles.js', 'roles.css',
+                         'sessions.js', 'sessions.css', 'qq-sessions.js', 'qq-sessions.css',
                          'intake.js', 'intake.css', 'evidence.js', 'evidence.css',
                          'history.js', 'history.css'):
                 with urllib.request.urlopen(url + script, timeout=5) as response:
@@ -81,7 +82,12 @@ def main():
                 assert config['qceInstalled'] is False
             # Call OCR through the frozen app, never through the source-tree helper.
             assert config['screenshotAvailable'] == (sys.platform == 'darwin')
+            assert config['macSessions'] == (sys.platform == 'darwin')
             if sys.platform == 'darwin':
+                sessions = Path(executable).parent.parent / 'Frameworks/mac-sessions'
+                assert sessions.is_file() and os.access(sessions, os.X_OK)
+                subprocess.run(['lipo', str(sessions), '-verify_arch', platform.machine()], check=True)
+                subprocess.run(['codesign','--verify','--strict',str(sessions)],check=True)
                 from PIL import Image, ImageDraw, ImageFont
                 helper = Path(executable).parent.parent / 'Frameworks/screenshot-ocr'
                 assert helper.is_file() and os.access(helper, os.X_OK), helper
@@ -178,12 +184,17 @@ def main():
             for fmt in ('txt', 'csv'):
                 result = api('archive/save-text', {'archive': saved, 'format': fmt})
                 assert result['count'] == 2 and '测试文字' in (Path(saved) / result['filename']).read_text(encoding='utf-8-sig')
-            qq = root / 'QQ.json'
+            folder = root / '可选会话'
+            folder.mkdir()
+            qq = folder / 'QQ.json'
             qq.write_text(json.dumps({'chatInfo': {'type': 'private'}, 'messages': [
                 {'id': i, 'timestamp': 1790820000 + i, 'sender': {'uid': str(i), 'name': name},
                  'content': {'elements': [{'type': 'text', 'data': {'text': '你好'}}]}}
                 for i, name in enumerate(('小甲', '小乙'), 1)
             ]}), encoding='utf-8')
+            row, = api('sessions/folder', {'path':str(folder)})['sessions']
+            assert row['platform']=='QQ' and api('sessions/resolve', {'id':row['id']})['path']==str(qq)
+            api('sessions/clear', {})
             api('start', {'platform': 'QQ', 'mode': 'import', 'source': str(qq),
                           'reportFlow': {'mode': 'local', 'relationship': 'mentor', 'selfRole': 'teacher', 'includeGroups': True},
                           'output': str(root / 'qq-result'), 'transcribe': False})
@@ -194,12 +205,17 @@ def main():
             assert state['status'] == 'complete' and state['summary']['mediaProvided'] is False, state
             assert len(api('analysis/inspect', {'archive': state['analysisArchive']})['participants']) == 2
             assert state['reportFlow']['phase'] == 'identity' and not state['analysisResult'], state
+            task = api('pending/save', {'id':state['reportFlow']['id']})['pending']
+            assert api('pending')['pending'] == task
+            api('pending/restore', {'id': task['id']})
+            state = api('state')
             api('report-flow/resume', {'id': state['reportFlow']['id'], 'index': 1})
             deadline = time.monotonic() + 20
             while (state := api('state'))['busy']:
                 if time.monotonic() > deadline: raise RuntimeError('QQ analysis timed out')
                 time.sleep(.1)
             assert state['reportFlow']['phase'] == 'complete' and state['analysisResult'], state
+            assert api('pending')['pending'] is None
             assert state['analysisSummary']['relationshipLabel'] == '师生'
             assert state['analysisSummary']['selfRoleLabel'] == '教师'
             group = json.loads(qq.read_text(encoding='utf-8'))
@@ -219,6 +235,7 @@ def main():
             entries = api('history')['entries']
             group_id = next(item['id'] for item in entries if item['label'] == '群聊')
             private_id = next(item['id'] for item in entries if '教师' in item['label'])
+            assert any(e.get('alias')=='回顾' for e in api('history/alias', {'id':group_id,'alias':'回顾'})['entries'])
             compared = api('history/compare', {'id':group_id,'otherId':private_id})
             assert len(compared['series']) == 2 and compared['series'][0]['monthly'][0]['messageCount'] == 2
             print('PASS: WeChat automatic report, TXT/CSV, QQ identity resumption, self roles, local evidence, groups and history')

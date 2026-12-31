@@ -4,6 +4,8 @@ from pathlib import Path
 
 root = Path(SPECPATH)
 mac_binaries = [(str(root / 'build/screenshot-ocr/screenshot-ocr'), '.')] if sys.platform == 'darwin' else []
+if sys.platform == 'darwin':
+    mac_binaries.append((str(root / 'build/mac-sessions/mac-sessions'), '.'))
 datas = [(str(root / name), name) for name in ('web', 'vendor')]
 datas += [(str(root / name), '.') for name in ('viewer.html', 'THIRD_PARTY_NOTICES.md', 'VERSION')]
 datas += [(str(root / 'examples/synthetic-chat/messages.jsonl'), 'examples/synthetic-chat')]

@@ -50,6 +50,21 @@ class ScreenshotTests(unittest.TestCase):
   for edit in [{'box':[0,0,2,1]},{'box':[0,0,float('nan'),1]},{'time':'2026-10-10T09:30:00'},{'image':'../bad'},{'sender':'arbitrary'}]:
    with self.assertRaises(ValueError):self.service.export({**p,'rows':[{**p['rows'][0],**edit}]})
   self.assertEqual(list(Path(self.output.name).iterdir()),[])
+ def test_capture_rejects_stale_request_preserves_cancelled_draft(self):
+  from threading import Event
+  from unittest.mock import Mock
+  image=self.upload()
+  fake=Mock(return_value=None)
+  with self.assertRaises(ValueError):
+   self.service.capture({'generation':'old'},fake,Event())
+  fake.assert_not_called()
+  result=self.service.capture({'generation':self.generation},fake,Event())
+  self.assertTrue(result['cancelled'])
+  self.assertEqual(list(self.service.images),[image])
+  p=self.payload(image)
+  with self.assertRaises(ValueError):
+   self.service.export(dict(p,platform='other'))
+  self.assertEqual(self.service.export(dict(p,platform='QQ'))[1]['platform'],'QQ')
  def test_reset_invalidates_previous_draft(self):
   image=self.upload();p=self.payload(image);self.service.reset()
   with self.assertRaises(ValueError):self.service.export(p)

@@ -153,14 +153,26 @@ def _meta(manifest, source, source_format):
               "expectedMessageCount": _expected_count(manifest),
               "chat": chat, "fileCount": 1}
     completeness = manifest.get("historyCompleteness")
-    if completeness in ("unknown", "complete", "partial", "unverified", "screenshots_only", "selected_messages_only"):
+    if completeness in ("unknown", "complete", "partial", "unverified", "screenshots_only",
+                        "selected_messages_only", "visible_messages_only"):
         result["historyCompleteness"] = completeness
     # Only carry typed provenance flags. The raw warnings, attachment names
     # and sender mappings may contain private information.
     if manifest.get("identitySource") == "user_confirmed_display_name":
         result["identitySource"] = "user_confirmed_display_name"
-    if manifest.get("timestampPrecision") == "minute":
+    if manifest.get("timestampPrecision") == "minute" or completeness == "visible_messages_only":
         result["timestampPrecision"] = "minute"
+    if completeness == "visible_messages_only":
+        # Seeing two speakers in a window is not evidence of a private chat.
+        # A user-applied nickname mapping is required even for two named rows.
+        result["analysisEligible"] = (chat.get("type") == "private"
+                                      and manifest.get("analysisEligible") is True
+                                      and result.get("identitySource") == "user_confirmed_display_name")
+        if manifest.get("timestampPrecision") == "second":
+            result["timestampPrecision"] = "second"
+        skipped = manifest.get("skippedRows")
+        if type(skipped) is int and 0 <= skipped < 2**63:
+            result["skippedRows"] = skipped
     if isinstance(manifest.get("mediaProvided"), bool):
         result["mediaProvided"] = manifest["mediaProvided"]
     return result
@@ -172,13 +184,24 @@ def archive_limitations(quality: dict) -> list[str]:
     scope = quality.get("historyCompleteness")
     if scope == "selected_messages_only":
         notes.append("档案仅包含选中的消息，未覆盖完整历史。会话起点和回复间隔可能受选取范围影响。")
+    elif scope == "visible_messages_only":
+        notes.append("仅分析 Mac 客户端采集时可见且时间有效的消息选段，未覆盖完整历史。未采集媒体文件，选段之外的上下文可能缺失。")
+        if quality.get("analysisEligible") is False:
+            notes.append("此选段尚未确认双人私聊和显示昵称，不能生成双人报告。")
+        skipped = quality.get("skippedRows")
+        if type(skipped) is int and skipped > 0:
+            notes.append(f"采集时另有 {skipped:,} 行未能核对昵称、时间或正文，未计入档案消息量。")
     elif scope == "screenshots_only":
         notes.append("仅包含所选截图。文字识别、时间和发送者标记可能有误，截图之间可能漏记或重复。")
     elif scope == "partial":
         notes.append("导出记录不完整，不能据此推断完整聊天历史。")
-    if quality.get("identitySource") == "user_confirmed_display_name":
+    if quality.get("identitySource") == "user_confirmed_display_name" and quality.get("analysisEligible") is not False:
         notes.append("双方身份由用户按显示昵称手工确认，未经账号 ID 核验，重名或改名可能影响归属。")
-    if quality.get("timestampPrecision") == "minute":
+    if scope == "visible_messages_only" and quality.get("timestampPrecision") == "second":
+        notes.append("客户端显示时间精确到秒。可见记录之间可能漏掉其他消息，间隔不能证明实际回复用时。")
+    elif scope == "visible_messages_only":
+        notes.append("客户端显示时间仅精确到分钟。同一分钟内无法判定实际回复用时，不能将相同时间标记解释为即时回复。")
+    elif quality.get("timestampPrecision") == "minute":
         notes.append("原始时间精确到分钟，按导入设备的本地时区解释。同一分钟内无法判定实际回复用时。")
     if quality.get("platform") == "QQ" and quality.get("mediaProvided") is False:
         notes.append("QQ 未提供媒体 ZIP。附件仅按消息类型计数，文字分析只使用消息正文和已有语音转写。")

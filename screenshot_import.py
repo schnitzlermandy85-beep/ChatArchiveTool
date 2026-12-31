@@ -58,6 +58,17 @@ class ScreenshotImport:
             self.images = {}
             self.generation = secrets.token_hex(16)
             return {'generation': self.generation}
+    def capture(self, p, capture_region, stop):
+        # This server never chooses the area. macOS requires the user to draw it.
+        with self.lock:
+            self.require_generation(p)
+            if len(self.images) >= MAX_IMAGES:
+                raise ValueError('每批最多 30 张截图，请先导出这一批')
+        raw = capture_region(stop)
+        if not raw or stop.is_set():
+            return {'cancelled': True}
+        return self.upload({'generation': p['generation'], 'data': base64.b64encode(raw).decode('ascii')})
+
     def upload(self, p):
         if not capability(): raise ValueError('本地截图识别目前仅支持包含识别组件的 Mac 版本')
         with self.lock:
@@ -145,6 +156,8 @@ class ScreenshotImport:
                     'system':sender=='system','text':text,'voiceText':'','analysisText':text,'emoji':[], 'parts':parts,
                     'original':{'source':'screenshot-ocr','image':row['image'],'box':b,'reviewed':True,
                                 'timestampSource':'user_confirmed' if stamp is not None else 'unknown'}})
+            platform=p.get('platform','WeChat')
+            if platform not in ('WeChat','QQ'): raise ValueError('请核对截图所属平台')
             output=str(p.get('output') or '').strip()
             if not output: raise ValueError('请选择保存位置')
             parent=Path(output).expanduser().resolve();parent.mkdir(parents=True,exist_ok=True)
@@ -165,7 +178,7 @@ class ScreenshotImport:
                         im.crop((int(x*im.width),int(y*im.height),max(int(x*im.width)+1,round((x+w)*im.width)),max(int(y*im.height)+1,round((y+h)*im.height)))).save(stage/rel)
                 unknown_time=sum(r['timestamp'] is None for r in records)
                 unknown_sender=sum(not r['sender']['uid'] and not r['system'] for r in records)
-                summary=save_archive(records,attachments,{'chatInfo':{'name':str(p.get('name') or '截图聊天')[:100],'type':'private'}},stage,dict(stats),{},platform='WeChat',exporter='Apple Vision + human review',log=lambda _:None)
+                summary=save_archive(records,attachments,{'chatInfo':{'name':str(p.get('name') or '截图聊天')[:100],'type':'private'}},stage,dict(stats),{},platform=platform,exporter='Apple Vision + human review',log=lambda _:None)
                 summary.update(historyCompleteness='screenshots_only',analysisEligible=not unknown_time and not unknown_sender,
                     unknownTimeCount=unknown_time,unresolvedSenderCount=unknown_sender,
                     warnings=['仅覆盖所选截图；OCR 经人工核对仍可能有误。','图片和表情为截图裁片，未恢复原始媒体；语音与视频未导出。',f'{unknown_time} 条时间未知，{unknown_sender} 条发送者未知。'],sources=sources)

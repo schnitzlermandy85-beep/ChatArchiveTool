@@ -67,6 +67,13 @@ def _project(value, schema):
 
 def public_report(data: dict) -> dict:
     result = _project(data, _REPORT)
+    quality = result.get("quality", {})
+    if quality.get("historyCompleteness") == "visible_messages_only":
+        skipped = data["quality"].get("skippedRows")
+        if type(skipped) is int and 0 <= skipped < 2**63:
+            quality["skippedRows"] = skipped
+        if quality.get("timestampPrecision") != "second":
+            quality["timestampPrecision"] = "minute"
     # Direction labels from a saved or imported report may contain arbitrary
     # text. Only reconstruct them for a registered relationship/role pair.
     try:

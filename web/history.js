@@ -13,7 +13,7 @@ function openHistory() {
     <header class="dialog-heading">
       <div>
         <h2 id="history-title">历史报告</h2>
-        <p id="history-privacy">索引仅存本机，移除记录不删除原报告。</p>
+        <p id="history-privacy">索引和别名仅存本机，移除记录不删除原报告。</p>
       </div>
       <button id="history-close" type="button" class="close-dialog" aria-label="关闭历史报告" autofocus>×</button>
     </header>
@@ -35,7 +35,14 @@ function openHistory() {
       </section>
       <section id="history-detail" aria-labelledby="history-name">
         <div class="history-row">
-          <div><h3 id="history-name"></h3><p id="history-info"></p></div>
+          <div>
+            <div class="history-naming">
+              <h3 id="history-name"></h3>
+              <button id="history-alias-edit" class="text-button" type="button"
+                aria-controls="history-alias-form" aria-expanded="false">添加别名</button>
+            </div>
+            <p id="history-info"></p>
+          </div>
           <div class="history-actions">
             <button id="history-forget" type="button" class="button plain small">移除记录</button>
             <button id="history-open" type="button" class="button primary small">
@@ -43,15 +50,28 @@ function openHistory() {
             </button>
           </div>
         </div>
+        <form id="history-alias-form" hidden>
+          <label for="history-alias">本机别名</label>
+          <input id="history-alias" type="text" autocomplete="off" autocorrect="off" spellcheck="false"
+            aria-describedby="history-alias-note" placeholder="例如，春季项目复盘" required>
+          <p id="history-alias-note">最多 40 个字符。别名不会写入原报告，也不会发送给 AI。</p>
+          <div class="history-alias-actions">
+            <button id="history-alias-delete" type="button" class="text-button" hidden>删除别名</button>
+            <button id="history-alias-cancel" type="button" class="button plain small">取消</button>
+            <button id="history-alias-save" type="submit" class="button primary small">保存别名</button>
+          </div>
+        </form>
         <div class="history-compare">
           <label for="history-other">对比报告</label><select id="history-other"></select>
         </div>
+        <p id="history-overlap" role="status" hidden></p>
         <div id="history-loading" role="status"></div>
         <button type="button" class="text-button" id="history-reload" hidden>重试</button>
         <div id="history-results" hidden>
           <div class="history-row">
             <select id="history-metric" aria-label="月度图表指标">
               <option value="messageCount">每月消息量</option>
+              <option value="activeDays">活跃天数</option>
             </select>
             <div class="history-month-picker">
               <button type="button" id="history-prev" aria-label="上一个有记录的月份"><svg aria-hidden="true"><use href="#i-chevron"/></svg></button>
@@ -69,6 +89,19 @@ function openHistory() {
 
   const modes = { local: '离线分析', ai: 'AI 分析', local_fallback: '离线回退' };
   const tones = { positive: '正向', negative: '负向', mixed: '混合', unmarked: '未标记' };
+  const scopes = {
+    selected_messages_only: '仅选中的消息',
+    visible_messages_only: '仅当前可见消息',
+    screenshots_only: '仅截图记录',
+    partial: '档案不完整',
+    complete: '档案标记为完整',
+    unverified: '完整性未经核验',
+    unknown: '完整性未知',
+  };
+  function origin(report) {
+    const platform = { QQ: 'QQ', WeChat: '微信' }[report.platform] || '本机档案';
+    return platform + ' · ' + (scopes[report.historyCompleteness] || scopes.unknown);
+  }
   const count = (n) => n.toLocaleString('zh-CN');
   const timestamp = (entry) => entry.generatedAt.replace('T', ' ').slice(0, 19);
   const title = (entry) => entry.label + ' · ' + (modes[entry.mode] || '关系报告');
@@ -82,6 +115,22 @@ function openHistory() {
   const list = $('history-list');
   const detail = $('history-detail');
   const notice = $('history-notice');
+  const alias = $('history-alias');
+  const edit = $('history-alias-edit');
+  const aliasForm = $('history-alias-form');
+
+  function editAlias(editing) {
+    edit.setAttribute('aria-expanded', String(editing));
+    aliasForm.hidden = !editing;
+    alias.value = editing ? current.alias || '' : '';
+    alias.setCustomValidity('');
+    $('history-alias-delete').hidden = !current.alias;
+    if (editing) {
+      notice.hidden = true;
+      alias.focus();
+      alias.select();
+    }
+  }
 
   function node(tag, className, text) {
     const item = document.createElement(tag);
@@ -102,19 +151,19 @@ function openHistory() {
     const role = index ? '对比' : '当前';
     const row = report.rows.get(month.value);
     const heading = node('h4');
-    heading.append(node('span', 'history-key history-series-' + index, role), node('span', '', report.label));
-    panel.append(heading);
+    heading.append(node('span', 'history-key history-series-' + index, role), node('span', '', report.alias || report.label));
+    panel.append(heading, node('p', 'history-origin', origin(report)));
     if (!row) {
       panel.append(node('p', 'history-muted', '这份报告没有该月数据'));
       return panel;
     }
     const totals = node('div', 'history-totals');
     totals.append(node('strong', '', count(row.messageCount)), node('span', '', '条消息'));
-    if (row.textCount != null) totals.append(node('span', '', '· 文字 ' + count(row.textCount) + ' 条'));
+    totals.append(node('span', '', row.activeDays == null ? '· 活跃天数未知' : '· 活跃 ' + count(row.activeDays) + ' 天'));
     panel.append(totals);
     if (!row.textCount || !row.counts) {
       const empty = row.textCount === 0 ? '当月没有可分析文字' : '该月缺少情感统计';
-      panel.append(node('p', 'history-muted', report.label === '群聊' ? '群聊报告只统计消息量' : empty));
+      panel.append(node('p', 'history-muted', report.label === '群聊' ? '群聊不统计成员情感' : empty));
       return panel;
     }
     const stack = svg('svg', { viewBox: '0 0 100 1', preserveAspectRatio: 'none', 'aria-hidden': true });
@@ -130,7 +179,7 @@ function openHistory() {
         node('b', '', count(n)), node('span', 'history-muted', percent.toFixed(1) + '%'));
       legend.append(line);
     }
-    panel.append(stack, legend);
+    panel.append(node('p', 'history-muted', '情感占比以 ' + count(row.textCount) + ' 条有效文字为分母'), stack, legend);
     return panel;
   }
 
@@ -141,8 +190,8 @@ function openHistory() {
     const chart = $('history-chart');
     // Keep a stable scale across both reports and all pages of six months.
     const page = Math.max(0, Math.min(Math.floor(selected / 6) * 6, months.length - 6));
-    const volume = metric.value === 'messageCount';
-    const peak = volume ? Math.max(1, ...series.map((s) => s.peak)) : 100;
+    const unit = { messageCount: ' 条', activeDays: ' 天' }[metric.value];
+    const peak = unit ? Math.max(1, ...series.map((s) => s.peaks[metric.value])) : 100;
     const heading = metric.selectedOptions[0].textContent;
     chart.setAttribute('aria-label', heading + '，选择月份可查看详细数据');
     const columns = months.slice(page, page + 6).map((key) => {
@@ -153,8 +202,8 @@ function openHistory() {
       const labels = [key];
       series.forEach((report, index) => {
         const row = report.rows.get(key);
-        const value = volume ? row?.messageCount : row?.textCount ? 100 * row.counts[metric.value] / row.textCount : null;
-        const description = value == null ? '无数据' : volume ? count(value) + ' 条' : heading + ' ' + value.toFixed(1) + '%';
+        const value = unit ? row?.[metric.value] : row?.textCount ? 100 * row.counts[metric.value] / row.textCount : null;
+        const description = value == null ? '无数据' : unit ? count(value) + unit : heading + ' ' + value.toFixed(1) + '%';
         labels.push((index ? '对比 ' : '当前 ') + description);
         if (value == null) return;
         const height = (64 * value) / peak;
@@ -181,6 +230,8 @@ function openHistory() {
     $('history-results').hidden = true;
     $('history-reload').hidden = true;
     $('history-notes').replaceChildren();
+    const overlap = $('history-overlap');
+    overlap.hidden = true;
     month.disabled = true;
     status.textContent = current.available ? '正在读取逐月统计…' : '原报告不可用，文件可能已经移动。';
     if (!current.available) return;
@@ -190,15 +241,27 @@ function openHistory() {
       const result = await api('history/compare', body);
       if (request !== revision || !dialog.open) return;
       series = result.series.map((s) => ({
-        label: s.label,
+        label: s.label, alias: s.alias, platform: s.platform, historyCompleteness: s.historyCompleteness,
         rows: new Map(s.monthly.map((row) => [row.month, row])),
         hasSentiment: s.monthly.some((row) => row.textCount > 0),
-        peak: s.monthly.reduce((max, row) => Math.max(max, row.messageCount), 0),
+        peaks: {
+          messageCount: s.monthly.reduce((max, row) => Math.max(max, row.messageCount), 0),
+          activeDays: s.monthly.reduce((max, row) => Math.max(max, row.activeDays || 0), 0),
+        },
       }));
+      if (result.overlap) {
+        const { status, start, end, days } = result.overlap;
+        overlap.textContent = status === 'overlap'
+          ? '样本期重叠 ' + count(days) + ' 天 · ' + (start === end ? start : start + ' 至 ' + end)
+          : status === 'disjoint' ? '两份报告的样本期没有重叠' : '样本日期缺失，无法判断是否重叠';
+        overlap.hidden = false;
+      }
+      $('history-notes').replaceChildren(...result.limitations.map((text) => node('p', '', text)));
       months = [...new Set(series.flatMap((s) => [...s.rows.keys()]))].sort();
       status.textContent = months.length ? '' : '报告中没有逐月统计，仍可打开原报告。';
       if (!months.length) {
         month.replaceChildren();
+        $('history-notes').prepend(...series.map((s) => node('p', '', (s.alias || s.label) + ' · ' + origin(s))));
         return;
       }
       const previous = month.value;
@@ -207,11 +270,16 @@ function openHistory() {
       month.replaceChildren(options);
       month.value = months.includes(previous) ? previous : months[months.length - 1];
       month.disabled = false;
-      metric.disabled = !series.some((s) => s.hasSentiment);
-      if (metric.disabled) metric.value = 'messageCount';
+      const hasSentiment = series.some((s) => s.hasSentiment);
+      const hasDays = series.some((s) => s.peaks.activeDays);
+      metric.disabled = !hasSentiment && !hasDays;
+      for (const option of metric.options) {
+        if (option.value === 'activeDays') option.disabled = !hasDays;
+        else if (option.value !== 'messageCount') option.disabled = !hasSentiment;
+      }
+      if (metric.selectedOptions[0]?.disabled) metric.value = 'messageCount';
       drawMonth();
       $('history-results').hidden = false;
-      $('history-notes').replaceChildren(...result.limitations.map((text) => node('p', '', text)));
     } catch (error) {
       if (request !== revision || !dialog.open) return;
       status.textContent = error.message;
@@ -219,23 +287,31 @@ function openHistory() {
     }
   }
 
-  function select(entry) {
+  function select(entry, preserve = false) {
     current = entry;
+    editAlias(false);
+    edit.textContent = entry.alias ? '编辑别名' : '添加别名';
+    notice.hidden = true;
     for (const button of list.children) button.setAttribute('aria-pressed', String(button.dataset.id === entry.id));
-    $('history-name').textContent = title(entry);
-    $('history-info').textContent = count(entry.messageCount) + ' 条消息 · 活跃 ' + count(entry.activeDays) + ' 天';
+    $('history-name').textContent = entry.alias || title(entry);
+    $('history-info').textContent = (entry.alias ? title(entry) + ' · ' : '') +
+      count(entry.messageCount) + ' 条消息 · 活跃 ' + count(entry.activeDays) + ' 天';
     $('history-open').disabled = !entry.available;
     const choices = entries.filter((item) => item.id !== entry.id && item.available);
+    const selected = other.value;
     other.replaceChildren(new Option('仅查看当前报告', ''), ...choices.map((item) =>
-      new Option(title(item) + ' · ' + timestamp(item), item.id)));
+      new Option((item.alias || title(item)) + ' · ' + timestamp(item), item.id)));
     other.parentElement.hidden = !entry.available || !choices.length;
-    month.replaceChildren();
-    metric.value = 'messageCount';
+    if (preserve && choices.some((item) => item.id === selected)) other.value = selected;
+    if (!preserve) {
+      month.replaceChildren();
+      metric.value = 'messageCount';
+    }
     detail.scrollTop = 0;
     compare();
   }
 
-  function render(items) {
+  function render(items, preserve = false) {
     entries = items;
     $('history-workspace').hidden = !items.length;
     $('history-empty').hidden = !!items.length;
@@ -250,19 +326,21 @@ function openHistory() {
       const button = node('button', 'history-entry');
       button.type = 'button';
       button.dataset.id = item.id;
-      button.append(node('strong', '', title(item)), node('span', '', timestamp(item) + ' 生成'),
+      if (item.alias) button.append(node('strong', '', item.alias));
+      button.append(node(item.alias ? 'span' : 'strong', '', title(item)), node('span', '', timestamp(item) + ' 生成'),
         node('span', '', item.start && item.end ? item.start + ' 至 ' + item.end : '日期范围未知'));
       if (!item.available) button.append(node('span', 'history-lost', '文件不可用'));
       button.onclick = () => select(item);
       list.append(button);
     }
-    select(items.find((e) => e.id === current?.id) || items.find((e) => e.available) || items[0]);
+    select(items.find((e) => e.id === current?.id) || items.find((e) => e.available) || items[0], preserve);
   }
 
-  async function load(action) {
+  async function load(action, value) {
     if (updating) return;
     const clear = action === 'clear';
-    if (action && !confirm((clear ? '清空本机的全部报告索引？' : '从本机索引移除这份报告？') +
+    const rename = action === 'alias';
+    if (action && !rename && !confirm((clear ? '清空本机的全部报告索引？' : '从本机索引移除这份报告？') +
         '\n原报告和聊天档案都会保留。')) return;
     updating = true;
     notice.hidden = true;
@@ -272,14 +350,18 @@ function openHistory() {
     $('history-empty-copy').textContent = '';
     $('history-workspace').inert = true;
     try {
-      const data = action ? await api('history/' + action, clear ? {} : { id: current.id }) : await api('history');
+      const body = action && !clear ? { id: current.id } : {};
+      if (rename) body.alias = value;
+      const data = action ? await api('history/' + action, body) : await api('history');
       if (!dialog.open) return;
       revision++;
-      render(data.entries);
+      render(data.entries, rename);
       if (action) {
-        notice.textContent = clear ? '索引已清空，原报告已保留。' : '记录已移除，原报告已保留。';
+        notice.textContent = rename ? (value ? '别名已保存在本机。' : '已删除本机别名。')
+          : clear ? '索引已清空，原报告已保留。' : '记录已移除，原报告已保留。';
         notice.hidden = false;
-        $('history-close').focus();
+        $('history-workspace').inert = false;
+        (rename ? edit : $('history-close')).focus();
       }
     } catch (error) {
       if (!dialog.open) return toast(error.message);
@@ -308,6 +390,25 @@ function openHistory() {
   $('history-reset').onclick = () => load('clear');
   $('history-clear').onclick = () => load('clear');
   $('history-forget').onclick = () => load('forget');
+  edit.onclick = () => editAlias(aliasForm.hidden);
+  $('history-alias-cancel').onclick = () => { editAlias(false); edit.focus(); };
+  aliasForm.onkeydown = (event) => {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    event.preventDefault();
+    $('history-alias-cancel').click();
+  };
+  alias.oninput = () => alias.setCustomValidity('');
+  aliasForm.onsubmit = (event) => {
+    event.preventDefault();
+    const value = alias.value.normalize('NFC').trim();
+    if (!value || Array.from(value).length > 40) {
+      alias.setCustomValidity('别名请使用 1 至 40 个可见字符。');
+      alias.reportValidity();
+      return;
+    }
+    load('alias', value);
+  };
+  $('history-alias-delete').onclick = () => load('alias', '');
   $('history-open').onclick = () => window.open('/history/' + encodeURIComponent(current.id) + '/report.html', '_blank', 'noopener');
   $('history-close').onclick = () => dialog.close();
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
