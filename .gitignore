@@ -37,6 +37,8 @@ logs/
 **/messages.jsonl
 !examples/synthetic-chat/messages.jsonl
 **/analysis.txt
+**/聊天记录-*.txt
+**/聊天记录-*.csv
 **/transcription-cache.json
 **/media-manifest.json
 *.db

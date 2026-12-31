@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
-from analysis_input import iter_analysis_input
+from analysis_input import archive_limitations, iter_analysis_input
 from analysis_prompts import SYSTEM_PROMPT, analysis_system as _analysis_system
 from analysis_response import cited_ids as _cited_ids, parse_completion, validate_ai as _validate_ai
 from local_analysis import date_range as _date_range, interaction_statistics as _statistics, local_analysis
@@ -126,11 +126,14 @@ def _load_archive(path, stop=None):
                "emptyTextMessages": 0, "duplicateIds": 0, "voiceTextMessages": 0,
                "totalMessages": 0, "historyCompleteness": "unknown", "isGroup": False,
                "sourceFormat": input_metadata.get("sourceFormat", "chatarchive"),
-               "platform": input_metadata.get("platform", "unknown")}
+               "platform": {"qq": "QQ", "wechat": "WeChat"}.get(input_metadata["platform"].lower(), "unknown")}
     chat = input_metadata.get("chat") or {}
     chat_type = chat.get("type", chat.get("chatType"))
     quality["isGroup"] = str(chat_type).strip().lower() in ("group", "groupchat", "group_chat", "2", "群聊", "群")
     quality["historyCompleteness"] = input_metadata.get("historyCompleteness", "unknown")
+    for key in ("identitySource", "timestampPrecision", "mediaProvided"):
+        if key in input_metadata:
+            quality[key] = input_metadata[key]
     for line_number, raw in enumerate(input_messages, 1):
         if line_number % 200 == 0:
             _cancel(stop)
@@ -187,6 +190,7 @@ def _load_archive(path, stop=None):
 
 def inspect_archive(path):
     source, records, participants, quality = _load_archive(path)
+    quality["warnings"] = archive_limitations(quality)
     return {"archivePath": str(source.parent), "messageCount": quality["totalMessages"],
             "participants": participants, "dateRange": _date_range(records), "quality": quality,
             "sourceFormat": quality.get("sourceFormat")}
@@ -216,16 +220,21 @@ def _redactor(participants, aliases):
     replacement_pairs = []
     counts = Counter()
     for person in participants:
-        for original in (person["id"], person["name"]):
-            if original.startswith("name:"):
-                original = original[5:]
-            if len(original) >= 2 and original.lower() not in _UNKNOWN:
+        # A one-character display name can still identify someone. Keep the
+        # length guard for short synthetic IDs (e.g. 'a') inside ordinary text.
+        for original, min_length in ((person["id"].removeprefix("name:"), 2), (person["name"].strip(), 1)):
+            if len(original) >= min_length and original.lower() not in _UNKNOWN:
                 replacement_pairs.append((original, aliases[person["id"]]))
     # One substitution pass prevents a replacement alias being reinterpreted
     # as the other participant's name.
     replacements = {name.casefold(): alias for name, alias in replacement_pairs if name != alias}
-    names = sorted((name for name, alias in replacement_pairs if name != alias), key=len, reverse=True)
-    name_pattern = re.compile("|".join(map(re.escape, names)), re.I) if names else None
+    names = sorted({name for name, alias in replacement_pairs if name != alias}, key=len, reverse=True)
+    # A single Latin initial or digit may stand alone next to Chinese text,
+    # but is not a name inside e.g. "meeting at 8pm" or a date.
+    patterns = [rf"(?<![A-Za-z0-9]){name}(?![A-Za-z0-9])"
+                if len(name) == 1 and name.isascii() and name.isalnum() else re.escape(name)
+                for name in names]
+    name_pattern = re.compile("|".join(patterns), re.I) if names else None
 
     def redact(text, record_counts=True):
         # A nickname embedded in a URL, email or key must not split that
@@ -392,7 +401,8 @@ def prepare_analysis(path, relationship, options=None):
                "psychologyFramework": framework_context,
                "statistics": compact_stats, "coverageMode": "full",
                "context": "全部有效文字按时间顺序分批，每条完整消息恰好进入一个原文批次；媒体没有文字时只作本地统计。",
-               "limitations": ["仅含导出记录，不代表线下互动或完整关系。", "语音文字可能包含转写错误；附件内容没有提供。"]}
+               "limitations": ["仅含导出记录，不代表线下互动或完整关系。", "语音文字可能包含转写错误，附件内容没有提供。",
+                               *archive_limitations(quality)]}
     batches, planning_error = _plan_batches(sample, payload_base, custom_prompt, max_chars, framework_profile)
     sample_people = {message["participantId"] for message in sample}
     if sample_people != {person["id"] for person in people} and not planning_error:
@@ -681,11 +691,10 @@ def analyze_prepared(prepared, api_config=None, log=print, stop=None):
     else:
         limitations.append("本地模式使用描述性统计和词句规则，未标记不等于情感中性。")
         limitations.append("本地词句候选使用公开的关键词规则，可能遗漏、误匹配或包含否定、引用；词句出现不代表真实态度。")
-    if preview["quality"].get("historyCompleteness") == "screenshots_only":
-        limitations.append("本档案仅覆盖人工选取的截图，文字、发送者和时间由 OCR 及人工核对产生；可能漏记、误识别或重复，不能代表完整聊天历史。")
+    limitations.extend(archive_limitations(preview["quality"]))
     if preview["quality"]["invalidTimes"]:
         limitations.append(f"已排除 {preview['quality']['invalidTimes']} 条时间无效的消息。")
-    if preview["quality"]["identityFromNames"]:
+    if preview["quality"]["identityFromNames"] and not preview["quality"].get("identitySource"):
         limitations.append("部分发送者依据显示名识别；改名、重名可能影响身份归属。")
     if preview.get("planningError"):
         limitations.append(preview["planningError"])

@@ -25,6 +25,7 @@ MAX_TOTAL = 1024 ** 3
 MAX_TEXT = 16 * 1024 ** 2
 HEADER = re.compile(r'^·([^\n]+)\n(\d{4}年\d{1,2}月\d{1,2}日 \d{2}:\d{2})\n', re.M)
 MARKERS = {}
+ATTACHMENT = re.compile(r'\[([^\]]+)\]\s*(.*)')
 for kind, words in {
     'image': ('图片', '圖片', 'photo', 'image'),
     'video': ('视频', '小视频', '影片', '微影片', 'video'),
@@ -56,7 +57,9 @@ def parse_transcript(body):
 
 
 def is_native(source):
-    return source.suffix.lower() in ('.zip', '.txt') or (source.is_dir() and not (source / 'chat_full_parsed.json').exists())
+    if source.is_dir():
+        return not any((source / name).is_file() for name in ('chat_full_parsed.json', 'messages.jsonl'))
+    return source.suffix.lower() in ('.zip', '.txt')
 
 
 def validated_entries(archive):
@@ -87,7 +90,7 @@ def validated_entries(archive):
 
 @contextmanager
 def unpack(source, stop):
-    if source.suffix.lower() != '.zip':
+    if source.is_dir() or source.suffix.lower() != '.zip':
         yield source.parent if source.is_file() else source
         return
     if source.stat().st_size > MAX_TOTAL: raise ValueError('微信 ZIP 超过 1 GB，请分批导出')
@@ -113,20 +116,162 @@ def unpack(source, stop):
 
 
 def transcripts(root, source):
-    if source.suffix.lower() == '.txt': return [source]
-    # Dukou merges use batches/0001/...; the root TXT is an index, not messages.
+    if source.is_file() and source.suffix.lower() == '.txt': return [source]
+    # Both pathlib.Path and zipfile.Path support these operations. A preview
+    # reads only the selected transcripts, never extracting or opening media.
     batches = root / 'batches'
-    candidates = sorted(batches.glob('*/聊天记录.txt')) if batches.is_dir() else []
+    if batches.is_dir():
+        # Dukou merges use batches/0001/...; the root TXT is only an index.
+        candidates = [p / '聊天记录.txt' for p in batches.iterdir()
+                      if p.is_dir() and (p / '聊天记录.txt').is_file()]
+        if candidates:
+            return sorted(candidates, key=lambda p: p.parent.name)
+    primary = root / '聊天记录.txt'
+    candidates = [primary] if primary.is_file() else [
+        p / '聊天记录.txt' for p in root.iterdir() if p.is_dir() and (p / '聊天记录.txt').is_file()]
     if not candidates:
-        candidates = [root / '聊天记录.txt'] if (root / '聊天记录.txt').is_file() else sorted(root.glob('*/聊天记录.txt'))
-    if not candidates:
-        candidates = [p for p in root.glob('*.txt') if p.is_file()]
-    if not candidates or (len(candidates) > 1 and not batches.is_dir()):
+        candidates = [p for p in root.iterdir() if p.is_file() and p.suffix.lower() == '.txt']
+    if len(candidates) != 1:
         raise ValueError('没有找到唯一的聊天记录.txt，请选择微信生成的 ZIP 或具体 TXT 文件')
     return candidates
 
 
-def bundle_native(source, dest, model='', transcribe=False, log=print, stop=None, filters=None):
+def _read_text(path, root):
+    if isinstance(path, zipfile.Path):
+        size = path.root.getinfo(path.at).file_size
+    else:
+        if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+            raise ValueError('聊天 TXT 路径无效或超过 16 MB')
+        size = path.stat().st_size
+    if size > MAX_TEXT:
+        raise ValueError('聊天 TXT 路径无效或超过 16 MB')
+    raw = path.read_bytes()
+    try:
+        records = parse_transcript(raw.decode('utf-8-sig'))
+    except UnicodeDecodeError:
+        raise ValueError('聊天 TXT 不是 UTF-8，请重新从微信导出') from None
+    return raw, records, hashlib.sha256(raw).hexdigest()
+
+
+_UNKNOWN_NAMES = {'', 'unknown', 'unknown sender', 'none', 'null', '未命名', '已注销',
+                  '微信用户', '系统', '系统消息', '系统通知', '群公告', '群通知', '?'}
+# A missing sender or broken header otherwise becomes part of the preceding
+# message's text. Keep browsing available but never infer its speaker.
+_BROKEN_HEADER = re.compile(r'^[ \t]*(?:·|\d{4}年\d{1,2}月\d{1,2}日\s+\d{1,2}:\d{2})', re.M)
+
+
+def _name_key(name):
+    key = unicodedata.normalize('NFKC', name).casefold().strip().replace('\ufe0f', '')
+    if (name != name.strip() or len(name) > 100 or key in _UNKNOWN_NAMES
+            or key.startswith('未知') or any(unicodedata.category(c) in ('Cc', 'Cf') for c in name)):
+        return None
+    return key
+
+
+def _has_text(body):
+    for line in body.splitlines():
+        marker = ATTACHMENT.fullmatch(line.strip())
+        if line.strip() and not (marker and marker[1].lower() in MARKERS):
+            return True
+    return False
+
+
+def _inspect_texts(root, texts, stop):
+    names, digests = Counter(), []
+    count, ambiguous, has_text = 0, False, False
+    for path in texts:
+        check(stop)
+        _, parsed, digest = _read_text(path, root)
+        digests.append(digest)
+        for name, _, body in parsed:
+            check(stop)
+            count += 1
+            if len(names) <= 2:
+                names[name] += 1
+            if not _name_key(name) or _BROKEN_HEADER.search(body):
+                ambiguous = True
+            has_text = has_text or _has_text(body)
+    reason = ''
+    if ambiguous:
+        reason = '存在身份不明的发送者或不完整的消息头，请核对原始导出。'
+    elif len(names) != 2 or len({_name_key(name) for name in names}) != 2:
+        reason = '需要恰好两个可区分的昵称。群聊、同名或仅一方发言的记录只能浏览。'
+    elif not has_text:
+        reason = '这些记录缺少可分析的文字，请选择包含文字的双人私聊。'
+    elif count > 500_000:
+        reason = '关系分析最多支持 50 万条消息，请缩小导出范围。'
+    # Ordered, fixed-width digests bind the choice to the exact text of all
+    # batches. Do not publish file paths, message contents or group rosters.
+    fingerprint = hashlib.sha256(''.join(digests).encode('ascii')).hexdigest()
+    return {'canConfirm': not reason, 'reason': reason, 'messageCount': count,
+            'participants': [{'name': name, 'count': n} for name, n in names.items()] if not reason else [],
+            'fingerprint': fingerprint if not reason else ''}, digests
+
+
+def preview_participants(source, stop=None):
+    """Check native TXT, ZIP or extracted transcripts without assuming a private chat."""
+    stop = stop or threading.Event()
+    check(stop)
+    source = Path(source).expanduser().resolve()
+    if not is_native(source) or not (source.is_file() or source.is_dir()):
+        raise ValueError('请选择微信原生导出的 TXT、ZIP 或解压目录，JSON 档案请使用原有身份信息')
+    if source.is_dir():
+        return _inspect_texts(source, transcripts(source, source), stop)[0]
+    if source.suffix.lower() == '.txt':
+        return _inspect_texts(source.parent, [source], stop)[0]
+    if source.stat().st_size > MAX_TOTAL:
+        raise ValueError('微信 ZIP 超过 1 GB，请分批导出')
+    try:
+        with zipfile.ZipFile(source) as archive:
+            validated_entries(archive)
+            root = zipfile.Path(archive)
+            return _inspect_texts(root, transcripts(root, source), stop)[0]
+    except (zipfile.BadZipFile, NotImplementedError):
+        raise ValueError('微信 ZIP 已损坏或受密码保护，请重新从微信导出') from None
+
+
+def _verify_confirmation(confirmation, preview):
+    if not preview['canConfirm']:
+        raise ValueError(preview['reason'])
+    if not isinstance(confirmation, dict) or confirmation.get('privateChat') is not True:
+        raise ValueError('请明确确认这是双方昵称可区分的双人私聊')
+    if confirmation.get('fingerprint') != preview['fingerprint']:
+        raise ValueError('微信记录已变化，请重新核对双方昵称')
+    if confirmation.get('name') not in [person['name'] for person in preview['participants']]:
+        raise ValueError('请选择原始记录中代表你的昵称')
+    return confirmation['name']
+
+
+_MEDIA_FOLDERS = ('聊天记录内的图片、视频和文件', '聊天記錄內的圖片、影片和檔案')
+
+
+def _attachment_index(text_file, standalone, dest, stop):
+    # A selected TXT may live on the Desktop. Limit discovery and references
+    # to WeChat's designated media folders, never to arbitrary sibling files.
+    parent = text_file.parent
+    roots = [parent / name for name in _MEDIA_FOLDERS] if standalone else [parent]
+    paths, by_name = {}, {}
+    for root in roots:
+        if root.is_symlink() or not root.resolve().is_relative_to(parent.resolve()):
+            raise ValueError('微信导出目录中不能包含符号链接')
+        if dest.is_relative_to(root):
+            raise ValueError('档案保存目录不能位于微信原始导出目录内，请选择另一个保存位置')
+        if not root.is_dir():
+            continue
+        for path in root.rglob('*'):
+            check(stop)
+            if path.is_symlink():
+                raise ValueError('微信导出目录中不能包含符号链接')
+            if path.is_file() and path != text_file:
+                relative = path.relative_to(parent).as_posix()
+                paths[relative] = path
+                by_name.setdefault(path.name, []).append(relative)
+                if len(paths) > 10000:
+                    raise ValueError('微信导出目录文件过多，请选择本次导出的具体目录')
+    return paths, by_name
+
+
+def bundle_native(source, dest, model='', transcribe=False, log=print, stop=None, filters=None, *, confirmed_self=None):
     stop = stop or threading.Event(); filters = filters or {}; source = Path(source).resolve(); dest = Path(dest).resolve()
     records, attachments, stats, voices = [], [], Counter(), Counter()
     warnings = ['仅包含在微信中选中的消息，不代表全部历史。',
@@ -135,35 +280,32 @@ def bundle_native(source, dest, model='', transcribe=False, log=print, stop=None
     with unpack(source, stop) as root:
         root = root.resolve()
         texts = transcripts(root, source)
-        if dest == root or root.is_relative_to(dest) or dest.is_relative_to(root):
+        standalone = source.is_file() and source.suffix.lower() == '.txt'
+        if root.is_relative_to(dest) or (not standalone and dest.is_relative_to(root)):
             raise ValueError('档案保存目录不能位于微信原始导出目录内，请选择另一个保存位置')
+        self_name = None
+        if confirmed_self is not None:
+            if not is_native(source):
+                raise ValueError('确认昵称时请选择微信原生导出的 TXT、ZIP 或解压目录')
+            # Always include all senders, even outside a requested date range.
+            preview, digests = _inspect_texts(root, texts, stop)
+            self_name = _verify_confirmation(confirmed_self, preview)
+            warnings[1] = '用户已确认双人私聊和本人昵称，仅依据显示昵称区分双方，未验证微信账号 ID。'
         dest.mkdir(parents=True, exist_ok=True)
         for batch_index, text_file in enumerate(texts):
             check(stop)
-            if text_file.is_symlink() or not text_file.resolve().is_relative_to(root) or text_file.stat().st_size > MAX_TEXT:
-                raise ValueError('聊天 TXT 路径无效或超过 16 MB')
-            raw = text_file.read_bytes()
-            try: parsed = parse_transcript(raw.decode('utf-8-sig'))
-            except UnicodeDecodeError: raise ValueError('聊天 TXT 不是 UTF-8，请重新从微信导出') from None
-            digest = hashlib.sha256(raw).hexdigest()
+            raw, parsed, digest = _read_text(text_file, root)
+            if self_name is not None and digests[batch_index] != digest:
+                raise ValueError('微信记录已变化，请重新核对双方昵称')
             # Include batch position: repeated messages and equal TXT batches must not collapse.
-            batch_root = text_file.parent
-            files = []
-            for file in batch_root.rglob('*'):
-                check(stop)
-                if file.is_symlink(): raise ValueError('微信导出目录中不能包含符号链接')
-                if file.is_file(): files.append(file)
-                if len(files) > 10000: raise ValueError('微信导出目录文件过多，请选择本次导出的具体目录')
-            paths = {p.relative_to(batch_root).as_posix(): p for p in files if p != text_file}
-            by_name = {}
-            for name, p in paths.items(): by_name.setdefault(p.name, []).append(name)
+            paths, by_name = _attachment_index(text_file, standalone, dest, stop)
             for i, (sender, date, body) in enumerate(parsed):
                 check(stop); stamp = int(date.timestamp() * 1000)
                 if stamp < filters.get('startTime', 0) * 1000 or stamp > filters.get('endTime', 2**63) * 1000: continue
                 mid = 'wx-native-' + hashlib.sha256(f'{batch_index}:{digest}:{i}'.encode()).hexdigest()[:24]
                 parts, text_lines = [], []
                 for line in body.split('\n'):
-                    match = re.fullmatch(r'\[([^\]]+)\]\s*(.*)', line.strip())
+                    match = ATTACHMENT.fullmatch(line.strip())
                     kind = MARKERS.get(match[1].lower()) if match else None
                     if not kind:
                         text_lines.append(line); parts.append({'type': 'text', 'text': line}); continue
@@ -192,25 +334,36 @@ def bundle_native(source, dest, model='', transcribe=False, log=print, stop=None
                         voices[item['transcription']['status']] += 1
                     parts.append(item); attachments.append({'messageId': mid, **item})
                 text = '\n'.join(text_lines); emoji = emojis(text); stats['unicodeEmoji'] += len(emoji)
+                identity = {'uid': None, 'name': sender, 'isSelf': None, 'resolutionStatus': 'unresolved_display_name'}
+                if self_name is not None:
+                    identity.update(isSelf=sender == self_name, resolutionStatus='resolved',
+                                    identitySource='user_confirmed_display_name')
                 records.append({'id': mid, 'timestamp': stamp, 'time': date.isoformat(),
-                                'sender': {'uid': None, 'name': sender, 'isSelf': None, 'resolutionStatus': 'unresolved_display_name'},
+                                'sender': identity,
                                 'system': False, 'text': text, 'voiceText': '', 'analysisText': text, 'emoji': emoji,
                                 'parts': parts, 'original': {'source': 'wechat-native', 'batch': batch_index,
                                 'recordIndex': i, 'text': body, 'timestampPrecision': 'minute'}})
             # Retain original TXT, including unsupported cards and unmatched file references.
             original = dest / 'source-native' / str(batch_index)
             original.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(text_file, original / '聊天记录.txt')
+            (original / '聊天记录.txt').write_bytes(raw)
             log(f'整合微信原生导出：第 {batch_index + 1} 批，{len(parsed)} 条消息')
-        if source.suffix.lower() == '.zip':
+        if source.is_file() and source.suffix.lower() == '.zip':
             shutil.copyfile(source, dest / 'source-native/original.zip')
         if not records: raise ValueError('所选日期范围内没有微信消息')
         if voices: warnings.append('微信原生导出中的语音暂不自动转写；有原文件则保留，没有则标注缺失。')
         records.sort(key=lambda m: m['timestamp'])
-        result = save_archive(records, attachments, {'chatInfo': {'name': source.stem, 'type': 'unknown'}},
+        confirmed = self_name is not None
+        if confirmed and (len({m['sender']['name'] for m in records}) != 2 or not any(m['text'].strip() for m in records)):
+            raise ValueError('所选日期范围缺少双方消息或有效文字，请调整日期后再确认')
+        chat = {'name': source.stem, 'type': 'private' if confirmed else 'unknown'}
+        result = save_archive(records, attachments, {'chatInfo': chat},
                               dest, dict(stats), dict(voices), platform='WeChat', exporter='WeChat native merged-forward', log=log)
-        result.update(historyCompleteness='selected_messages_only', analysisEligible=False, warnings=warnings,
-                      senderResolutionCounts={'unresolved_display_name': len(records)}, filter=filters)
+        result.update(historyCompleteness='selected_messages_only', analysisEligible=confirmed, warnings=warnings,
+                      senderResolutionCounts={'resolved' if confirmed else 'unresolved_display_name': len(records)},
+                      filter=filters, timestampPrecision='minute')
+        if confirmed:
+            result['identitySource'] = 'user_confirmed_display_name'
         write_json(dest / 'manifest.json', result)
         for warning in warnings: log(warning)
         return result

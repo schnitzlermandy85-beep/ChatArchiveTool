@@ -9,6 +9,8 @@
 | `native/mac_launcher.swift` · `native/mac_window.swift` | AppKit 协调进程生命周期，WebKit 负责窗口、菜单、文件选择与受限跳转 |
 | `web/workspace.js` · `web/app.js` | 路由、主题、弹窗及导出工作流 |
 | `web/onboarding.js` · `web/onboarding.css` | 首次启动判断、三步交互练习、离线动画与减少动态效果适配 |
+| `web/export.js` · `web/import.js` | 按平台选择导出入口、隔离来源路径、核对微信私聊身份与另存状态 |
+| `qq_messages.py` · `archive_text.py` | 由结构化消息生成无媒体的 QQ 档案，从统一档案流式写出可读 TXT / CSV |
 | `web/analysis.js` · `web/screenshots.js` | 身份确认、AI 预览与同意状态、示例分析及独立的 OCR 草稿 |
 | `core.py` | QQ API、媒体关联、统一档案及本地语音转写 |
 | `wechat_adapter.py`、`wechat_worker.py`、`setup_wechat.py` | 微信适配、Windows 独立读取进程、可选组件安装 |
@@ -51,6 +53,10 @@ flowchart TD
 桌面包中的 `ROOT` 只定位只读资源；`data_root(ROOT)` 定位用户日志、默认导出和可选微信组件。`CHATARCHIVE_DATA_DIR` 可为测试或便携部署显式指定数据目录。冻结程序通过 `--helper filepicker` 或 `--helper wechat_worker` 启动已知辅助入口，不将应用当成 Python 解释器。Mac 文件选择使用系统 `osascript`，Windows 使用独立进程的 Tkinter。
 
 ## 数据与界面边界
+
+微信原生导入可选两阶段核对。认证请求 `/api/wechat/participants` 检查聊天文本，返回候选昵称、数量和文本指纹。只有用户明确确认私聊并选择昵称后，`/api/start` 才提交 `confirmedSelf`。导入时重新校验批次、指纹与候选人。确认过的档案与只读浏览档案分开保存。分析只将数据范围、身份依据及时间精度说明带入报告。
+
+QQ 仅消息模式通过本机 QCE 发起一次 JSON 导出，使用与导入已有文件相同的标准化路径。认证请求 `/api/archive/save-text` 仅允许对上次成功生成的档案另存，校验当前档案、文件类型及写入期间源文件的一致性，不接受自定义输出文件名。
 
 1. 显式离线请求在分批前返回。服务端仅把预览句柄和覆盖条数交给界面，拒绝把离线句柄用于 AI 调用。
 2. 桌面 AI 预览绑定规范化后的接口地址和模型。界面编辑会清空同意状态和预览正文，成功提交的句柄只能用一次。15 分钟后句柄失效，状态轮询回收过期预览。密钥只在实际调用时提交。

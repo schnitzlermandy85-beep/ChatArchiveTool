@@ -58,7 +58,7 @@ function refreshAnalysisReadiness() {
     : analysis.mode === 'ai'
       ? '预览 AI 分析内容'
       : '生成关系报告';
-  $('analysis-stop').hidden = !state.busy || state.operation !== 'analyze';
+  $('analysis-stop').hidden = !state.busy || !!state.localIO || state.operation !== 'analyze';
   $('analysis-stop').disabled = state.status === 'stopping';
   $('analysis-ai-start').disabled = busy || !analysis.previewId || !$('analysis-consent').checked;
   $('analysis-ready-hint').textContent = busy
@@ -115,6 +115,10 @@ async function inspectAnalysisArchive() {
       Number(data.messageCount || 0).toLocaleString() + ' 条消息 · ' + participants.length + ' 位参与者';
     const range = data.dateRange || {};
     const quality = data.quality || {};
+    if (quality.identitySource === 'user_confirmed_display_name') {
+      const verified = participants.filter(person => person.isSelf === true);
+      if (verified.length === 1) $('analysis-self').value = String(verified[0].id);
+    }
     const formats = {
       'qce-chunked-jsonl': 'QQ 分块 JSONL',
       'qce-jsonl': 'QQ JSONL',
@@ -350,7 +354,7 @@ function renderAnalysisState(data) {
   if (data.analysisArchive && !$('analysis-archive').value.trim())
     $('analysis-archive').value = data.analysisArchive;
   const analyzing = data.operation === 'analyze';
-  const busy = analyzing && !!data.busy;
+  const busy = analyzing && !!data.busy && !data.localIO;
   const status = analyzing ? data.status : 'ready';
   const result = !!data.analysisResult && !busy;
   const labels = {

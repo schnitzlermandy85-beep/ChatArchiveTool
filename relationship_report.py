@@ -11,6 +11,7 @@ import json
 import math
 from pathlib import Path
 from typing import Any
+from analysis_input import archive_limitations
 from report_figures import circadian_chart, sentiment_chart
 from report_method import method_dialog, method_figure
 from report_monthly import monthly_figure
@@ -47,7 +48,7 @@ def _date(value: Any) -> dt.date | None:
         return None
 
 
-def _duration(value: Any) -> str:
+def _duration(value: Any, *, minute_precision: bool = False) -> str:
     if value is None:
         return "—"
     try:
@@ -56,6 +57,8 @@ def _duration(value: Any) -> str:
         return "—"
     if not math.isfinite(seconds):
         return "—"
+    if minute_precision:
+        return "同一分钟" if seconds == 0 else f"约 {seconds / 60:g} 分钟"
     if seconds < 60:
         return f"{seconds:.0f} 秒"
     if seconds < 3600:
@@ -381,11 +384,9 @@ def _render(data: dict) -> str:
             excluded.append(f"{_number(quality[field])} 条{label}")
     if excluded:
         parts.append('<p class="method-detail">已排除' + _e("、".join(excluded)) + '。</p>')
-    if quality.get("historyCompleteness") == "screenshots_only":
-        parts.append('<p class="method-detail">仅包含所选截图。文字识别、时间和发送者标记可能有误，截图之间可能漏记或重复。</p>')
-    elif quality.get("historyCompleteness") == "selected_messages_only":
-        parts.append('<p class="method-detail">档案仅包含选中的消息，未覆盖完整历史。</p>')
-    if quality.get("identityFromNames"):
+    for note in archive_limitations(quality):
+        parts.append(f'<p class="method-detail">{_e(note)}</p>')
+    if quality.get("identityFromNames") and not quality.get("identitySource"):
         parts.append('<p class="method-detail">部分身份依据显示名识别，改名或重名可能影响归属。</p>')
     if data.get("analysisRequirements"):
         parts.append('<p class="method-detail"><strong>本次补充分析要求</strong>　' + _e(data["analysisRequirements"]) + '</p>')
@@ -402,13 +403,14 @@ def _render(data: dict) -> str:
                  '<table><thead><tr><th scope="col">人物</th><th scope="col">消息条数</th>'
                  '<th scope="col">会话开启数</th><th scope="col">回复样本数</th>'
                  '<th scope="col">间隔中位数</th><th scope="col">第 90 百分位</th></tr></thead><tbody>')
+    minute_precision = quality.get("timestampPrecision") == "minute"
     for participant_id, name in aliases.items():
         response = (stats.get("responseDelays") or {}).get(participant_id) or {}
         initiated = (sessions.get("initiations") or {}).get(participant_id)
         parts.append(f'<tr><th scope="row">{_e(name)}</th><td>{_number(sender_counts.get(participant_id))}</td>'
                      f'<td>{_number(initiated)}</td><td>{_number(response.get("count"))}</td>'
-                     f'<td>{_e(_duration(response.get("medianSeconds")))}</td>'
-                     f'<td>{_e(_duration(response.get("p90Seconds")))}</td></tr>')
+                     f'<td>{_e(_duration(response.get("medianSeconds"), minute_precision=minute_precision))}</td>'
+                     f'<td>{_e(_duration(response.get("p90Seconds"), minute_precision=minute_precision))}</td></tr>')
     parts.append('</tbody></table></div><p class="table-note">注　会话开启者为该段首条消息的发送者。'
                  '回复间隔取同一段内发送者切换时的相邻消息时间差，按回复方归类。“—”表示无样本。</p></figure>')
     parts.append('<div class="paper-body"><section class="section" id="findings"><h2>3　关系互动模式</h2>')

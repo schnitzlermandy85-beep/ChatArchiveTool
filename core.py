@@ -48,17 +48,25 @@ class QCEError(RuntimeError):
  def __init__(self,message,status=None):
   super().__init__(message);self.status=status
 
+class _LocalQCEOnly(urllib.request.HTTPRedirectHandler):
+ def redirect_request(self,req,fp,code,msg,headers,newurl):
+  # Never forward an authenticated local export request to a redirect target.
+  return None
+
 class QCE:
  def __init__(self,base='http://127.0.0.1:40653',token='',timeout=60):
   u=urllib.parse.urlsplit(base)
   if u.scheme!='http' or u.hostname not in ('localhost','127.0.0.1','::1') or u.username or u.password:raise ValueError('QCE地址必须是本机HTTP地址')
-  self.timeout=timeout;self.base=base.rstrip('/');self.token=token;self.op=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+  self.timeout=timeout;self.base=base.rstrip('/');self.token=token;self.op=urllib.request.build_opener(urllib.request.ProxyHandler({}),_LocalQCEOnly())
  def request(self,path,body=None):
   if not path.startswith('/') or path.startswith('//'):raise ValueError('非法API路径')
   req=urllib.request.Request(self.base+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+self.token,'Content-Type':'application/json'})
   try:
    with self.op.open(req,timeout=self.timeout) as r:result=json.load(r)
-  except urllib.error.HTTPError as e:raise QCEError(f'QCE HTTP {e.code}：请打开 QQ 原版导出界面检查登录和令牌；确认有效后再连接',e.code) from None
+  except urllib.error.HTTPError as e:
+   e.close()
+   if 300<=e.code<400:raise QCEError('已阻止 QQ 导出服务重定向，请核对本机 QCE 地址',e.code) from None
+   raise QCEError(f'QCE HTTP {e.code}：请打开 QQ 原版导出界面检查登录和令牌；确认有效后再连接',e.code) from None
   except urllib.error.URLError:raise RuntimeError('无法连接 QQ 导出服务：请先安装并启动 QQ 导出组件，在终端扫码登录；仅打开普通 QQ 无法连接。若已启动，请核对 QCE 地址与端口。') from None
   if not result.get('success',True):raise RuntimeError(str(result.get('error') or result.get('message') or 'QCE请求失败'))
   return result.get('data',result)
@@ -84,13 +92,14 @@ class QCE:
     if not d.get('hasNext'):break
     page+=1
   return [c for c in contacts if int(c.get('chatType',0)) in (1,2)]
- def export(self,peer,dest,filter_,log,stop,roaming=False):
+ def export(self,peer,dest,filter_,log,stop,roaming=False,messages_only=False):
   dest=pathlib.Path(dest);dest.mkdir(parents=True,exist_ok=True);source=dest/'source';source.mkdir(exist_ok=True)
-  paths=[];tasks=[]
-  for fmt,endpoint in [('JSON','/api/messages/export'),('STREAMING_ZIP','/api/messages/export-streaming-zip')]:
-   body={'peer':{'chatType':int(peer['chatType']),'peerUid':str(peer['peerUid'])},'sessionName':peer.get('name') or peer.get('peerName') or '聊天','format':fmt,'filter':filter_,'options':{'outputDir':str(source.resolve()),'includeResourceLinks':True,'includeSystemMessages':True,'skipDownloadResourceTypes':[],'skipFileDownload':False}}
+  paths=[];formats=[('JSON','/api/messages/export')]
+  if not messages_only:formats.append(('STREAMING_ZIP','/api/messages/export-streaming-zip'))
+  for fmt,endpoint in formats:
+   body={'peer':{'chatType':int(peer['chatType']),'peerUid':str(peer['peerUid'])},'sessionName':peer.get('name') or peer.get('peerName') or '聊天','format':fmt,'filter':filter_,'options':{'outputDir':str(source.resolve()),'includeResourceLinks':not messages_only,'includeSystemMessages':True,'skipDownloadResourceTypes':[],'skipFileDownload':messages_only}}
    if roaming:endpoint='/api/messages/roaming/export'
-   log('创建 QCE '+fmt+' 导出任务');task=self.request(endpoint,body);tid=task['taskId'];tasks.append(tid)
+   log('创建 QCE '+fmt+' 导出任务');task=self.request(endpoint,body);tid=task['taskId']
    while True:
     if stop.is_set():self.request('/api/tasks/'+urllib.parse.quote(tid,safe='')+'/cancel',{});raise Cancelled('已停止QCE任务')
     state=self.request('/api/tasks/'+urllib.parse.quote(tid,safe=''));status=state.get('status')
@@ -101,7 +110,7 @@ class QCE:
    if not path.is_file():raise RuntimeError('QCE没有返回本机可读取的导出文件：'+str(path))
    paths.append(path)
    if state.get('roamingScan',{}).get('partial'):log('注意：QCE漫游结果可能不完整')
-  return paths
+  return [paths[0],None] if messages_only else paths
 
 def load_messages(source):
  source=pathlib.Path(source)
@@ -159,6 +168,9 @@ class Transcriber:
   return ''.join(s.text for s in segments).strip()
 
 def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,cache_seed=None):
+ if media_zip is None or not str(media_zip).strip():
+  from qq_messages import bundle_messages
+  return bundle_messages(source,dest,log,stop)
  stop=stop or threading.Event();dest=pathlib.Path(dest).resolve();dest.mkdir(parents=True,exist_ok=True)
  meta,msgs=load_messages(source);log(f'读取 {len(msgs)} 条消息')
  media_root=dest/'resources';media_root.mkdir(exist_ok=True);allfiles=[]

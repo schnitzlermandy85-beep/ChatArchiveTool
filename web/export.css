@@ -1,0 +1,29 @@
+#export-chooser { width:min(540px,94vw); max-height:calc(100dvh - 24px); padding:24px; overscroll-behavior:contain }
+#export-chooser .platforms { margin:18px 0 16px }
+#export-routes { display:grid; gap:10px }
+.export-option,.only-messages { display:flex; align-items:flex-start; gap:12px; text-align:left; border:1px solid var(--line); border-radius:13px; padding:15px; line-height:1.5; color:var(--ink); cursor:pointer }
+.export-option svg { width:22px; height:22px; color:var(--accent); flex:none; margin-top:1px }
+.export-option:after { content:'›'; align-self:center; margin-left:auto; color:var(--muted); font-size:22px }
+.export-option:hover,.only-messages:hover,.only-messages:has(:checked) { background:var(--soft); border-color:var(--accent) }
+.export-option small,.only-messages small { display:block; font-weight:400; font-size:13px; margin-top:3px; color:var(--text); line-height:1.6 }
+#route-note { margin-top:15px }
+#wechat-official-title { scroll-margin-top:70px }
+#wechat-native-guide summary { cursor:pointer; color:var(--accent); font-weight:600 }
+.only-messages { padding:12px; margin-top:12px; gap:10px; font-size:14px }
+.only-messages input { width:17px; height:17px; margin:2px 0 0; flex:none; accent-color:var(--accent) }
+#export-save-card.direct-messages-only :is(.content-tags,.voice-row,.model-settings) { display:none }
+.copy-actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:12px }
+#save-copy { text-align:left }
+#copy-status { overflow-wrap:anywhere; font-size:13px; margin-top:8px; color:var(--accent) }
+@media(max-width:485px) {
+  #export-chooser { padding:16px }
+  .export-option { padding:11px; gap:9px }
+  .copy-actions .button { padding-inline:6px; min-height:44px }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .export-option { animation:route-open .24s ease-out backwards }
+  .export-option:nth-child(2) { animation-delay:.04s }
+  .export-option:nth-child(3) { animation-delay:.08s }
+  .export-option:nth-child(4) { animation-delay:.12s }
+  @keyframes route-open { from { opacity:0; transform:translateY(7px) } }
+}

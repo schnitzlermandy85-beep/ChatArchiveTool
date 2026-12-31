@@ -3,6 +3,8 @@ from __future__ import annotations
 import datetime,hashlib,json,mimetypes,os,pathlib,re,secrets,subprocess,sys,tempfile,threading,time,urllib.parse,webbrowser
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from socketserver import TCPServer
+from contextlib import contextmanager
+from archive_text import export_text
 from core import ROOT,QCE,QCEError,bundle,Cancelled,safe_child,child_command
 from wechat_adapter import export_wechat,bundle_wechat,runtime_path
 from relationship import inspect_archive,prepare_analysis,analyze_prepared
@@ -14,7 +16,7 @@ from platform_support import data_root,wechat_supported,require_wechat_support,o
 
 DEMO_SOURCE = ROOT / 'examples' / 'synthetic-chat' / 'messages.jsonl'
 WEB_ASSETS = ('style.css', 'app.js', 'analysis.js', 'screenshots.js', 'workspace.js',
-              'onboarding.js', 'onboarding.css')
+              'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css')
 ONBOARDING_FILE = 'onboarding.local.json'
 # Version the tour separately from app releases. No session or user data is persisted.
 ONBOARDING_MARKER = b'{"completedVersion":1}\n'
@@ -122,12 +124,59 @@ class Controller:
    with self.lock:self.token=token;self.sessions=sessions;self.state.update(connection=f'已连接 · {len(sessions)} 个会话',status='connected',stage='选择一个好友或群聊，即可开始导出。')
    self.log(f'已读取 {len(sessions)} 个会话')
   self.launch('connect',job)
+ @contextmanager
+ def local_io(self,operation):
+  # Serialize file work with imports, without replacing the last archive or its summary.
+  with self.lock:
+   if self.state['busy']:raise ValueError('请等待当前任务完成后再操作')
+   self.state.update(busy=True,localIO=operation)
+   self.stop.clear()
+  try:
+   yield
+  finally:
+   with self.lock:
+    self.state.update(busy=False)
+    self.state.pop('localIO',None)
+ def wechat_participants(self,p):
+  from wechat_native import preview_participants
+  if set(p)!={'source'} or not isinstance(p['source'],str) or not p['source'].strip():
+   raise ValueError('请选择微信聊天 TXT 或 ZIP')
+  src=pathlib.Path(p['source'].strip()).expanduser().resolve()
+  if not src.exists() or not (src.is_dir() or (src.is_file() and src.suffix.lower() in ('.txt','.zip'))):
+   raise ValueError('请选择微信聊天 TXT、ZIP 或对应的文件夹')
+  with self.local_io('participants'):
+   return preview_participants(src,self.stop)
+ def save_text(self,p):
+  with self.local_io('save-text'):
+   if self.last is None or p.get('archive')!=str(self.last):
+    raise ValueError('当前档案已变化，请核对后重试')
+   if set(p)!={'archive','format'} or p['format'] not in ('txt','csv'):
+    raise ValueError('请选择 TXT 或 CSV')
+   return export_text(self.last,p['format'],self.stop)
+ def select_archive(self,target):
+  # Call under the controller lock. Leave previous reports on disk, but never
+  # present one as the analysis of a newly exported conversation.
+  self.last=target
+  self.analysis_preview=None
+  self.analysis_last=None
+  self.state.update(analysisResult=False,analysisReportUrl='',analysisSummary=None,
+                    analysisArchive=str(target),result=True)
  def start(self,p):
   platform=p.get('platform');mode=p.get('mode');transcribe=bool(p.get('transcribe',True))
   if platform not in ('QQ','WeChat') or mode not in ('direct','import'):raise ValueError('请选择QQ或微信以及导出方式')
   if not str(p.get('output') or '').strip():raise ValueError('请选择保存位置')
   dest=pathlib.Path(p['output']).expanduser().resolve();model=str(p.get('model') or model_path());filters=date_filter(p.get('begin',''),p.get('end','')) if mode=='direct' else {}
   client=peer=None;keyword=str(p.get('keyword') or '').strip();dbdir=str(p.get('dbDir') or '').strip();src=str(p.get('source') or '').strip();media=str(p.get('media') or '').strip();roaming=bool(p.get('roaming',False))
+  messages_only=p.get('messagesOnly',False)
+  if not isinstance(messages_only,bool) or (messages_only and (mode,platform)!=('direct','QQ')):
+   raise ValueError('仅消息选项适用于 QQ 直接导出')
+  confirmed=p.get('confirmedSelf')
+  if confirmed is not None:
+   if ((mode,platform)!=('import','WeChat') or not isinstance(confirmed,dict)
+       or set(confirmed)!={'name','privateChat','fingerprint'} or confirmed['privateChat'] is not True
+       or not isinstance(confirmed['name'],str) or not confirmed['name'].strip()
+       or not isinstance(confirmed['fingerprint'],str) or not confirmed['fingerprint']):
+    raise ValueError('请重新核对微信双人聊天及本人身份')
   if mode=='direct' and platform=='QQ':
    index=p.get('session')
    with self.lock:
@@ -136,6 +185,7 @@ class Controller:
    client=QCE(p.get('address') or 'http://127.0.0.1:40653',p.get('token') or self.token)
    if roaming and (int(peer['chatType'])!=1 or len(filters)!=2):raise ValueError('私聊漫游需要填写完整日期范围')
    identity=[platform,peer['chatType'],peer['peerUid'],filters]
+   if messages_only:identity.append('messages-only')
   elif mode=='direct':
    require_wechat_support()
    if not keyword:raise ValueError('请填写微信好友准确备注、昵称或群名')
@@ -144,18 +194,25 @@ class Controller:
    identity=[platform,keyword,dbdir,filters]
   else:
    if not src or not pathlib.Path(src).exists():raise ValueError('请选择消息导出文件或目录')
-   if platform=='QQ' and not pathlib.Path(media).is_file():raise ValueError('请选择同一批消息的QQ媒体ZIP')
-   identity=[platform,str(pathlib.Path(src).resolve()),str(pathlib.Path(media).resolve()) if platform=='QQ' else '']
+   if platform=='QQ' and media and not pathlib.Path(media).is_file():raise ValueError('请检查 QQ 媒体 ZIP 路径，或移除媒体包后只导入消息')
+   identity=[platform,str(pathlib.Path(src).resolve()),str(pathlib.Path(media).resolve()) if platform=='QQ' and media else '']
+   if confirmed is not None:identity.extend([confirmed['name'],confirmed['fingerprint']])
   target=dest/('chat-'+hashlib.sha256(json.dumps(identity,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:12])
   def job():
    if platform=='WeChat':
     source=export_wechat(keyword,target,dbdir,self.log,self.stop,filters) if mode=='direct' else src
-    summary=bundle_wechat(source,target,model,transcribe,self.log,self.stop,filters)
+    options={'confirmed_self':confirmed} if confirmed is not None else {}
+    summary=bundle_wechat(source,target,model,transcribe,self.log,self.stop,filters,**options)
    else:
-    a,b=client.export(peer,target,filters,self.log,self.stop,roaming) if client else (src,media)
+    options={'messages_only':True} if messages_only else {}
+    a,b=client.export(peer,target,filters,self.log,self.stop,roaming,**options) if client else (src,media)
     summary=bundle(a,b,target,model,transcribe,self.log,self.stop)
+   stage='聊天档案已保存，可另存为 TXT 或 CSV，也可以继续分析。'
+   if summary.get('analysisEligible') is False:
+    stage='聊天档案已保存，可以浏览和另存。关系分析需要身份明确的双人私聊。'
    with self.lock:
-    self.last=target;self.analysis_preview=None;self.state.update(status='complete',stage=('聊天档案已保存，可打开浏览。原生文件缺少账号 ID，暂不支持关系分析。' if summary.get('analysisEligible') is False else '聊天档案已保存。现在可以选择关系类型，回顾你们的互动。'),progress=100,messageCount=summary['messageCount'],voiceCount=summary['voiceTranscription'].get('完成',0),result=True,summary=summary,analysisArchive=str(target))
+    self.select_archive(target)
+    self.state.update(status='complete',stage=stage,progress=100,messageCount=summary['messageCount'],voiceCount=summary['voiceTranscription'].get('完成',0),summary=summary)
    self.log('档案已保存：'+str(target))
   self.launch('import' if mode=='import' else 'export',job)
  def inspect_analysis(self,p):
@@ -164,11 +221,11 @@ class Controller:
    source=str(p.get('archive') or self.state['analysisArchive'] or '').strip()
   if not source:raise ValueError('请先导出聊天记录，或选择已有档案文件夹')
   inspected=inspect_archive(source)
-  quality=inspected['quality'];warnings=[]
+  quality=inspected['quality'];warnings=list(quality.get('warnings',[]))
   if quality.get('unresolvedSenders'):warnings.append(f"有 {quality['unresolvedSenders']} 条消息身份未确认，需要修复导出映射后分析")
   if quality.get('invalidTimes'):warnings.append(f"{quality['invalidTimes']} 条消息时间无效，将从统计中排除")
   if quality.get('isGroup') or len(inspected['participants'])!=2:warnings.append('初版仅支持两位可识别参与者的私聊')
-  if any(person.get('identityFromName') for person in inspected['participants']):warnings.append('部分身份依据显示名区分，请留意改名或重名')
+  if not quality.get('identitySource') and any(person.get('identityFromName') for person in inspected['participants']):warnings.append('部分身份依据显示名区分，请留意改名或重名')
   quality['warnings']=warnings
   return inspected
  def prepare_analysis(self,p):
@@ -315,6 +372,9 @@ class Controller:
  def cancel(self):
   with self.lock:
    if not self.state['busy']:return
+   if self.state.get('localIO'):
+    self.stop.set()
+    return
    if self.state['operation']=='connect':raise ValueError('会话读取中，请稍候')
    self.stop.set();self.state.update(status='stopping',stage='正在结束当前阶段，请稍候。已完成的档案会保留。')
 
@@ -380,8 +440,8 @@ def make_server(controller=None,port=0):
       elif path=='/api/screenshots/export':
        target,summary=controller.screenshots.export(p)
        with controller.lock:
-        controller.last=target;controller.analysis_preview=None
-        controller.state.update(result=True,summary=summary,analysisArchive=str(target),messageCount=summary['messageCount'],voiceCount=0,progress=100)
+        controller.select_archive(target)
+        controller.state.update(summary=summary,messageCount=summary['messageCount'],voiceCount=0,progress=100)
        result={'path':str(target),'summary':summary}
       else:raise ValueError('未知截图操作')
       with controller.lock:controller.state.update(status='complete' if path.endswith('/export') else 'ready',stage='截图档案已保存。仅包含已核对的截图内容。' if path.endswith('/export') else '截图识别完成，请在截图页面核对。')
@@ -397,6 +457,8 @@ def make_server(controller=None,port=0):
      except OSError:
       self.send(500,{'error':'未能保存引导状态，请检查应用数据目录的写入权限和可用空间。'});return
     elif path=='/api/connect':controller.connect(p)
+    elif path=='/api/wechat/participants':self.send(200,controller.wechat_participants(p));return
+    elif path=='/api/archive/save-text':self.send(200,controller.save_text(p));return
     elif path=='/api/start':controller.start(p)
     elif path=='/api/analysis/inspect':self.send(200,controller.inspect_analysis(p));return
     elif path=='/api/analysis/prepare':self.send(200,controller.prepare_analysis(p));return
@@ -432,7 +494,7 @@ def make_server(controller=None,port=0):
      threading.Thread(target=close,daemon=True).start()
     else:self.send(404,{'error':'未找到请求'});return
     self.send(200,{'ok':True})
-   except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError) as e:self.send(400,{'error':str(e)})
+   except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,Cancelled) as e:self.send(400,{'error':str(e)})
  server=LocalHTTPServer(('127.0.0.1',port),Handler);server.daemon_threads=True;server.controller=controller;server.auth=auth;return server
 
 def browser_candidates():

@@ -56,9 +56,36 @@ def _meta(manifest, source, source_format):
               "expectedMessageCount": _expected_count(manifest),
               "chat": chat, "fileCount": 1}
     completeness = manifest.get("historyCompleteness")
-    if completeness in ("unknown", "complete", "partial", "unverified", "screenshots_only"):
+    if completeness in ("unknown", "complete", "partial", "unverified", "screenshots_only", "selected_messages_only"):
         result["historyCompleteness"] = completeness
+    # Only carry typed provenance flags. The raw warnings, attachment names
+    # and sender mappings may contain private information.
+    if manifest.get("identitySource") == "user_confirmed_display_name":
+        result["identitySource"] = "user_confirmed_display_name"
+    if manifest.get("timestampPrecision") == "minute":
+        result["timestampPrecision"] = "minute"
+    if isinstance(manifest.get("mediaProvided"), bool):
+        result["mediaProvided"] = manifest["mediaProvided"]
     return result
+
+
+def archive_limitations(quality: dict) -> list[str]:
+    """Describe the archive, separately from how many of its rows were analyzed."""
+    notes = []
+    scope = quality.get("historyCompleteness")
+    if scope == "selected_messages_only":
+        notes.append("档案仅包含选中的消息，未覆盖完整历史。会话起点和回复间隔可能受选取范围影响。")
+    elif scope == "screenshots_only":
+        notes.append("仅包含所选截图。文字识别、时间和发送者标记可能有误，截图之间可能漏记或重复。")
+    elif scope == "partial":
+        notes.append("导出记录不完整，不能据此推断完整聊天历史。")
+    if quality.get("identitySource") == "user_confirmed_display_name":
+        notes.append("双方身份由用户按显示昵称手工确认，未经账号 ID 核验，重名或改名可能影响归属。")
+    if quality.get("timestampPrecision") == "minute":
+        notes.append("原始时间精确到分钟，按导入设备的本地时区解释。同一分钟内无法判定实际回复用时。")
+    if quality.get("platform") == "QQ" and quality.get("mediaProvided") is False:
+        notes.append("QQ 未提供媒体 ZIP。附件仅按消息类型计数，文字分析只使用消息正文和已有语音转写。")
+    return notes
 
 
 def _relative_name(value):

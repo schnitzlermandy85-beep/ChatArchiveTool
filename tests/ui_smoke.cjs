@@ -27,7 +27,7 @@ async function fetch(url,opt){const path=url.replace('/api/','');const body=opt.
  else if(path==='analysis/start'){serverState={...serverState,operation:'analyze',status:'complete',analysisResult:true,analysisSummary:{mode:body.mode,relationshipLabel:'朋友',messageCount:120}};data={ok:true};}
  return{ok,json:async()=>data};}
 const context=vm.createContext({document,fetch,Option:function(t,v){return Object.assign(new Element(),{textContent:t,value:v});},URL,window:{open(){}},confirm:()=>true,setTimeout:()=>1,clearTimeout(){},console});
-for(const script of ['workspace','analysis','app']) vm.runInContext(fs.readFileSync(base+'web/'+script+'.js','utf8'),context);
+for(const script of ['workspace','analysis','export','import','app']) vm.runInContext(fs.readFileSync(base+'web/'+script+'.js','utf8'),context);
 const run=source=>vm.runInContext(source,context);
 (async()=>{await new Promise(r=>setImmediate(r));
  run("showView('help')");assert(!elements['help-view'].hidden);assert(elements['export-view'].hidden);assert(elements['analysis-view'].hidden);

@@ -45,11 +45,14 @@ def timestamp_ms(value):
  if d.tzinfo is None:d=d.replace(tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
  return int(d.timestamp()*1000)
 
-def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filters=None):
+def bundle_wechat(source,dest,model='',transcribe=True,log=print,stop=None,filters=None,*,confirmed_self=None):
  stop=stop or threading.Event();filters=filters or {};source=pathlib.Path(source).resolve()
  from wechat_native import is_native,bundle_native
- if is_native(source):return bundle_native(source,dest,model,transcribe,log,stop,filters)
- if source.is_dir():source=source/'chat_full_parsed.json'
+ if is_native(source):return bundle_native(source,dest,model,transcribe,log,stop,filters,confirmed_self=confirmed_self)
+ if confirmed_self is not None:raise ValueError('仅微信原生 TXT、ZIP 或解压目录可手工确认双人昵称')
+ if source.is_dir():
+  source=source/'chat_full_parsed.json'
+  if not source.is_file():raise ValueError('请直接在关系分析中打开统一档案，或选择微信原生导出目录')
  meta=json.loads(source.read_text(encoding='utf-8-sig'))
  if not isinstance(meta,dict) or 'exporter_version' not in meta or not isinstance(meta.get('messages'),list):raise ValueError('请选择wechat-chat-export导出的chat_full_parsed.json或它所在的文件夹')
  original=meta['messages'];expected=meta.get('message_count')

@@ -64,7 +64,8 @@ def main():
         print('Python:', sys.version.split()[0], '|', sys.executable, flush=True)
         for relative in ('web/index.html', 'web/app.js', 'web/screenshots.js', 'web/style.css', 'web/report.js',
                          'web/report.css', 'web/report_png.js', 'web/report_method.js',
-                         'web/analysis.js', 'web/workspace.js', 'web/onboarding.js', 'web/onboarding.css'):
+                         'web/analysis.js', 'web/workspace.js', 'web/onboarding.js', 'web/onboarding.css',
+                         'web/export.js', 'web/export.css', 'web/import.js', 'web/import.css'):
             if not (ROOT / relative).is_file():
                 raise RuntimeError('Missing ' + relative + '. Extract the entire ZIP before launching ChatArchiveTool.')
         shared = ROOT.parent.parent / 'work/voice-runtime'

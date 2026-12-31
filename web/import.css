@@ -1,0 +1,61 @@
+/* Import-only controls share the application's theme and focus styles. */
+#import-fields .field-label {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+#import-fields .text-button { min-height: 32px; }
+#import-fields .field-label span { margin-left: 5px; }
+#media-field { margin-top: 14px; }
+#export-save-card.import-messages-only .content-tags,
+#export-save-card.import-messages-only .voice-row,
+#export-save-card.import-messages-only .model-settings {
+  display: none;
+}
+#wechat-identity {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+#wechat-identity-title { font-size: 14px; }
+#wechat-review-status { color: var(--accent); }
+#wechat-review-status:empty { display: none; }
+#wechat-review-status.warning { color: var(--warm); }
+#wechat-identities {
+  padding: 0;
+  margin-top: 14px;
+  border: 0;
+}
+#wechat-identities legend {
+  padding: 0;
+  margin-bottom: 8px;
+  color: var(--text);
+  font-weight: 580;
+}
+.wechat-choices {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.wechat-choices label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--input);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+}
+.wechat-choices input { grid-row: span 2; }
+.wechat-choices bdi { overflow-wrap: anywhere; font-weight: 580; }
+.wechat-choices small { color: var(--muted); font-size: 12px; }
+.wechat-choices label:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+@media (max-width: 600px) {
+  #import-fields .text-button { min-height: 44px; }
+  #wechat-identity { padding: 12px; }
+}

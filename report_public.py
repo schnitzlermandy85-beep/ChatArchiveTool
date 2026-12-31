@@ -40,7 +40,8 @@ _REPORT = {
     },
     "quality": _fields("systemMessages unresolvedSenders invalidTimes emptyTextMessages duplicateIds "
                        "voiceTextMessages totalMessages historyCompleteness isGroup sourceFormat platform "
-                       "identityFromNames rangeExcluded validAnalyzedMessages"),
+                       "identityFromNames identitySource timestampPrecision mediaProvided "
+                       "rangeExcluded validAnalyzedMessages"),
     "coverage": _fields("mode totalMessages validMessageCount validTextMessageCount sentMessageCount "
                         "omittedTextMessages batchCount mediaOnlyMessageCount analyzedTextMessageCount "
                         "attemptedTextMessageCount attemptedBatchCount completedBatchCount synthesisCallCount "

@@ -63,6 +63,7 @@ def main():
         'docs/design.md', 'docs/psychology-requirements.txt', 'docs/releases.md',
         'docs/validation.md', 'docs/images/analysis.png', 'docs/images/report-mobile.png',
         'docs/images/paperbanana.png', 'docs/images/onboarding.gif',
+        'docs/images/qq-routes.png', 'docs/images/wechat-identity.png',
         'examples/sample-report.html', 'examples/synthetic-chat/README.txt',
         'examples/synthetic-chat/messages.jsonl',
     ):

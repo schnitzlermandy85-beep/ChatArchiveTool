@@ -6,9 +6,13 @@
     <meta name="archive-token" content="__ARCHIVE_TOKEN__" />
     <title>ChatArchive · 聊天档案</title>
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/import.css" />
     <link rel="stylesheet" href="/onboarding.css" />
+    <link rel="stylesheet" href="/export.css" />
+    <script src="/export.js" defer></script>
     <script src="/workspace.js" defer></script>
     <script src="/analysis.js" defer></script>
+    <script src="/import.js" defer></script>
     <script src="/onboarding.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/screenshots.js" defer></script>
@@ -191,6 +195,7 @@
                   选择来源
                 </h2>
                 <span id="source-badge" class="sr-only">QQ</span>
+                <button type="button" id="export-guide" class="text-button" aria-haspopup="dialog">怎么导出？</button>
               </div>
               <div class="platforms" role="group" aria-label="聊天平台">
                 <button type="button" class="platform selected" data-platform="QQ" aria-pressed="true">
@@ -206,8 +211,8 @@
                   <svg class="selection-check"><use href="#i-check" /></svg>
                 </button>
               </div>
-              <div id="wechat-native-guide" class="connection-guide" hidden>
-                <strong>可选：导入微信分享的 ZIP</strong>
+              <details id="wechat-native-guide" class="connection-guide" hidden>
+                <summary>如何从 Mac 微信转发聊天 ZIP？</summary>
                 <p>
                   仅在微信支持并实际交出聊天 ZIP
                   时可用。此方式保留所选消息；若只收到文件而没有聊天文字，不能视为完整聊天导出。手机“导出到电脑”不会生成此
@@ -238,7 +243,7 @@
                 <p id="wechat-share-status" class="field-hint" role="status" aria-live="polite">
                   不使用终端、管理员密码或数据库读取权限。
                 </p>
-              </div>
+              </details>
               <div class="segmented" role="group" aria-label="导出方式">
                 <button type="button" class="active" data-mode="direct" aria-pressed="true">直接导出</button>
                 <button type="button" data-mode="import" aria-pressed="false">整合已有导出</button>
@@ -247,7 +252,7 @@
               <section id="wechat-official-guide" class="official-guide" hidden aria-labelledby="wechat-official-title">
                 <div class="official-intro">
                   <span class="help-number">手机 → 电脑微信</span>
-                  <h2 id="wechat-official-title">把选中的聊天导出到电脑微信</h2>
+                  <h2 id="wechat-official-title" tabindex="-1">把选中的聊天导出到电脑微信</h2>
                   <p>使用微信自带的传输功能，完成后在电脑微信中查看文字、图片和视频。按下面四步操作即可。</p>
                 </div>
                 <ol class="official-steps">
@@ -357,6 +362,10 @@
                     <span id="qq-inline-hint">准备完成后扫码登录，自动加载会话。</span>
                     <button type="button" class="text-button" data-help="qq">查看 QQ 使用步骤</button>
                   </p>
+                  <label class="only-messages">
+                    <input id="qq-messages-only" type="checkbox" />
+                    <span><strong>仅导出消息</strong><small>跳过媒体下载，保留文字和附件提示，适合先做分析。</small></span>
+                  </label>
                   <details class="component-options">
                     <summary>QQ 组件与手动连接</summary>
                     <div class="component-row">
@@ -408,9 +417,26 @@
                 <p class="field-hint">按北京时间筛选，留空包含全部日期。</p>
               </div>
               <div id="import-fields" hidden>
-                <label class="label" for="source">消息文件或导出目录</label>
+                <div class="field-label">
+                  <label for="source">消息文件或导出目录</label>
+                  <button
+                    type="button"
+                    class="text-button"
+                    data-browse="source"
+                    data-kind="folder"
+                    data-category="messages"
+                  >
+                    选择导出文件夹
+                  </button>
+                </div>
                 <div class="input-action">
-                  <input id="source" placeholder="选择聊天导出文件" />
+                  <input
+                    id="source"
+                    placeholder="选择聊天导出文件"
+                    aria-describedby="import-hint"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
                   <button
                     type="button"
                     class="browse"
@@ -422,19 +448,20 @@
                     <svg><use href="#i-folder" /></svg>
                   </button>
                 </div>
-                <button
-                  type="button"
-                  class="text-button folder-alternative"
-                  data-browse="source"
-                  data-kind="folder"
-                  data-category="messages"
-                >
-                  选择导出文件夹
-                </button>
+                <p id="import-hint" class="field-hint"></p>
                 <div id="media-field">
-                  <label class="label" for="media">含图片与语音的 HTML ZIP</label>
+                  <div class="field-label">
+                    <label for="media">媒体 ZIP <span>选填</span></label>
+                    <button type="button" class="text-button" id="clear-media" hidden>移除媒体包</button>
+                  </div>
                   <div class="input-action">
-                    <input id="media" placeholder="选择同一批消息的媒体压缩包" />
+                    <input
+                      id="media"
+                      placeholder="选择同批次的 HTML ZIP"
+                      aria-describedby="media-hint"
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
                     <button
                       type="button"
                       class="browse"
@@ -446,8 +473,46 @@
                       <svg><use href="#i-folder" /></svg>
                     </button>
                   </div>
+                  <p id="media-hint" class="field-hint">
+                    留空仅保存消息和已有语音转写，附件显示为占位符。要关联图片和语音，请选择同一会话、同一日期范围的媒体包。
+                  </p>
                 </div>
-                <p id="import-hint" class="field-hint"></p>
+                <section id="wechat-identity" aria-labelledby="wechat-identity-title" hidden>
+                  <div class="field-label">
+                    <h3 id="wechat-identity-title">核对私聊身份 <span>选填</span></h3>
+                    <button
+                      type="button"
+                      class="button secondary small"
+                      id="wechat-participants"
+                      aria-controls="wechat-identities"
+                    >
+                      读取昵称
+                    </button>
+                  </div>
+                  <p class="field-hint">
+                    微信原生 TXT 或 ZIP 默认仅供浏览。要分析其中的私聊，请先在本机核对双方身份。JSON 档案可直接整合。
+                  </p>
+                  <p id="wechat-review-status" class="field-hint" role="status" aria-live="polite"></p>
+                  <fieldset id="wechat-identities" hidden>
+                    <legend>哪位是你？</legend>
+                    <div class="wechat-choices">
+                      <label>
+                        <input type="radio" name="wechat-self" id="wechat-self-1" autocomplete="off" />
+                        <bdi id="wechat-name-1"></bdi>
+                        <small id="wechat-count-1"></small>
+                      </label>
+                      <label>
+                        <input type="radio" name="wechat-self" id="wechat-self-2" autocomplete="off" />
+                        <bdi id="wechat-name-2"></bdi>
+                        <small id="wechat-count-2"></small>
+                      </label>
+                    </div>
+                    <label class="check-row">
+                      <input id="wechat-private" type="checkbox" autocomplete="off" disabled />
+                      <span>我确认这是双人私聊，双方昵称和我的身份都正确。</span>
+                    </label>
+                  </fieldset>
+                </section>
               </div>
               <details class="advanced">
                 <summary>
@@ -660,6 +725,14 @@
                 <svg><use href="#i-folder" /></svg>
                 打开聊天档案
               </button>
+              <section id="save-copy" aria-label="另存聊天记录" hidden>
+                <div class="copy-actions">
+                  <button type="button" id="save-txt" class="button secondary small">另存 TXT</button>
+                  <button type="button" id="save-csv" class="button secondary small">另存 CSV</button>
+                </div>
+                <p class="field-hint">保存到本次档案目录，含昵称和聊天原文，不含附件。分享前请核对。</p>
+                <p id="copy-status" role="status" aria-live="polite" hidden></p>
+              </section>
               <button type="button" id="open-folder" class="button plain full" disabled>
                 在文件夹中查看
                 <svg><use href="#i-export" /></svg>
@@ -1353,9 +1426,10 @@
                   完成后点“打开文件夹”。分享或备份时复制整个聊天档案文件夹，图片等媒体依赖相对位置，别只复制 HTML。
                 </li>
                 <li>
-                  已有文件：选择“导入文件”。QQ 需要同一批导出的消息文件和媒体 ZIP；微信可选原生聊天
-                  ZIP、聊天记录.txt，或 chat_full_parsed.json 及其所在文件夹。不是任意数据库或手机备份都能直接导入。
+                  已有文件可选“整合已有导出”。QQ 可仅导入 QCE 消息，或附上同一批导出的媒体 ZIP。微信可选聊天
+                  ZIP、聊天记录.txt 或 chat_full_parsed.json 及其所在文件夹。微信原生文件需核对两位昵称、选定本人并确认私聊后才能分析。
                 </li>
+                <li>档案保存后可另存 TXT 方便阅读，或另存 CSV 用表格软件查看。两者都包含原文和昵称，不会复制附件。</li>
                 <li>“关系分析”可重新读取已经保存的档案，不必每次连接 QQ 或微信。</li>
               </ol>
               <p>
@@ -1416,6 +1490,18 @@
         </footer>
       </main>
     </div>
+    <dialog id="export-chooser" aria-labelledby="export-chooser-title">
+      <div class="dialog-heading">
+        <h2 id="export-chooser-title">从哪里导出聊天？</h2>
+        <button id="export-dismiss" class="close-dialog" aria-label="关闭导出指引" type="button">×</button>
+      </div>
+      <div class="platforms" role="group" aria-label="选择聊天来源">
+        <button type="button" class="platform" id="guide-qq"><span class="platform-icon qq">Q</span>QQ</button>
+        <button type="button" class="platform" id="guide-wechat"><span class="platform-icon wechat"><svg><use href="#i-chat" /></svg></span>微信</button>
+      </div>
+      <div id="export-routes"></div>
+      <p class="field-hint" id="route-note"></p>
+    </dialog>
     <dialog id="onboarding" aria-labelledby="tour-title" aria-describedby="tour-copy" data-step="1">
       <header class="tour-head">
         <span class="tour-brand">
@@ -1529,8 +1615,9 @@
           <p id="tour-copy"></p>
         </div>
         <div class="tour-shortcuts">
-          <button type="button" id="tour-export">还没有文件？去聊天导出</button>
-          <button type="button" id="tour-shots" hidden>从截图开始</button>
+          <button type="button" id="tour-export" aria-haspopup="dialog">QQ 导出</button>
+          <button type="button" id="tour-wechat" aria-haspopup="dialog">微信导出</button>
+          <button type="button" id="tour-shots" hidden>截图导入</button>
           <span id="tour-tip" hidden></span>
         </div>
       </div>

@@ -1,3 +1,9 @@
+## v0.2.3 QQ、微信与文本导出（2026-12-31）
+
+- 本机 Python 266 项，265 项通过，跳过 Windows 专用批处理测试。另通过前端行为和原生 WebKit 检查。
+- 测试服务在本机模拟 QCE 会话列表、按日筛选、导出任务与文件交接。另测不带媒体的 JSON、JSONL、分块目录及 ZIP。微信使用合成 TXT 和 ZIP，覆盖改名、群聊、文件变化、身份复核及确认前后档案隔离。
+- 浏览器从两个新手入口进入，实际创建档案、另存 TXT / CSV，核对微信身份后生成离线报告。覆盖 320 像素窄屏与平台切换。仅使用合成数据，没有登录真实 QQ、微信，未验证特定客户端版本的扫码、分享或官方传输。
+
 ## v0.2.2 首次启动与示例（2026-12-31）
 
 - 本机 Python 回归共 235 项，234 项通过，Windows 批处理启动检查跳过 1 项。新增测试覆盖本地标记跨端口生效、认证、载荷限制、异常文件和写入失败后的恢复。
@@ -35,6 +41,7 @@ CHATARCHIVE_DATA_DIR="$PWD/.test-work/browser" python app.py --no-browser
 ```sh
 mkdir -p .test-work/screens
 CHATARCHIVE_SCREENSHOTS=.test-work/screens node tests/ui_browser.cjs "$(cat .test-work/browser/logs/current-url.txt)"
+CHATARCHIVE_SCREENSHOTS=.test-work/screens node tests/export_browser.cjs "$(cat .test-work/browser/logs/current-url.txt)"
 python scripts/smoke_mac_window.py
 ```
 

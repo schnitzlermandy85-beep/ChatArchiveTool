@@ -2,7 +2,7 @@
 
 // All fields in the tutorial are separate from the live analysis form. Only the
 // explicit demo action applies the chosen perspective to the synthetic data.
-function setupOnboarding(config) {
+function setupOnboarding(config, openExport) {
   const dialog = $('onboarding');
   const scenes = [$('tour-source'), $('tour-perspective'), $('tour-report')];
   const choices = [...dialog.querySelectorAll('[name="tour-relationship"]')];
@@ -14,7 +14,7 @@ function setupOnboarding(config) {
     best_friend: '亲密朋友视角关注倾诉和支持',
   };
   const steps = [
-    ['先读入一份双人聊天', '在「关系分析」里选择档案文件夹或 JSON / JSONL 文件，再点「读取档案」。手边没有文件，也能用示例试试。'],
+    ['先读入一份双人聊天', '从 QQ 或微信导出记录，或在「关系分析」里读取已有档案。没有文件？点「下一步」用示例试试。'],
     ['确认自己，选个关系视角', '在「哪位是你」里选自己的名字。试着切换上方的身份和关系，示例报告会沿用你的选择。'],
     ['先在本机生成一份报告', '保持「离线分析」，点击「生成关系报告」。完成后点「打开关系报告」，就能查看互动图表或保存 PDF。'],
   ];
@@ -41,7 +41,7 @@ function setupOnboarding(config) {
     $('tour-title').textContent = steps[index][0];
     $('tour-copy').textContent = steps[index][1];
     $('tour-back').hidden = $('tour-tip').hidden = index === 0;
-    $('tour-own').hidden = $('tour-export').hidden = index !== 0;
+    $('tour-own').hidden = $('tour-export').hidden = $('tour-wechat').hidden = index !== 0;
     $('tour-shots').hidden = index !== 0 || !config.screenshotAvailable;
     $('tour-next').hidden = index === 2;
     $('tour-demo').hidden = index !== 2;
@@ -119,13 +119,17 @@ function setupOnboarding(config) {
   $('tour-own').addEventListener('click', chooseArchive);
   $('demo-own').addEventListener('click', chooseArchive);
   for (const button of choices) button.addEventListener('change', updateTip);
-  for (const [id, view] of [['tour-export', 'export'], ['tour-shots', 'screenshots']]) {
+  for (const [id, source] of [['tour-export', 'QQ'], ['tour-wechat', 'WeChat']]) {
     $(id).addEventListener('click', () => {
       finish();
-      showView(view);
-      $('page-title').focus({ preventScroll: true });
+      openExport(source);
     });
   }
+  $('tour-shots').addEventListener('click', () => {
+    finish();
+    showView('screenshots');
+    $('page-title').focus({ preventScroll: true });
+  });
   dialog.addEventListener('cancel', event => { event.preventDefault(); finish(); });
   dialog.addEventListener('keydown', event => {
     if (event.target.type === 'radio' || event.target.tagName === 'SELECT' || event.altKey || event.ctrlKey || event.metaKey) return;
