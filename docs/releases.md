@@ -5,10 +5,10 @@
 | runner | 下载包 |
 | --- | --- |
 | `windows-2022` | `Windows-x64.zip` |
-| `macos-14`（arm64） | `macOS-AppleSilicon.zip` |
+| `macos-15`（arm64） | `macOS-AppleSilicon.zip` |
 | `macos-15-intel`（x86_64） | `macOS-Intel.zip` |
 
-CI 使用 Python 3.12。每个任务运行回归测试、前端检查、PyInstaller 打包和打包后 HTTP／合成聊天分析测试。全部任务成功后，版本标签才会创建一个同时包含三套 ZIP 与校验文件的 GitHub Release。构建矩阵是验证环境，不代表已验证全部旧版系统。
+CI 使用 Python 3.12。每个任务运行回归测试、前端检查、PyInstaller 打包和打包后 HTTP／合成聊天分析测试。两种 Mac 还会运行 WebKit 窗口测试。[运行环境列表](https://github.com/actions/runner-images#available-images)用于选择构建系统，旧版系统需要另行验收。全部任务成功后，版本标签才会创建一个同时包含三套 ZIP 与校验文件的 GitHub Release。
 
 ## 发布
 
@@ -24,7 +24,7 @@ CI 使用 Python 3.12。每个任务运行回归测试、前端检查、PyInstal
 
 ```bash
 python -m pip install -r requirements-build.txt -r requirements-dev.txt
-python scripts/build_release.py --version v1.1.0
+python scripts/build_release.py --version "$(cat VERSION)"
 ```
 
 产物位于 `dist/release/`。打包仅选取程序资源、第三方许可和合成示例，不包含本机 `.wechat-packages`、真实导出、日志、密钥和虚拟环境。Mac ZIP 使用 `ditto` 保留 `.app` 的符号链接和可执行权限；Windows ZIP 必须整包解压，exe 依赖旁边的 `_internal` 目录。

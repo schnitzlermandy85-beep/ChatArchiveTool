@@ -56,9 +56,18 @@ def main():
     else:
         shutil.copytree(ROOT / 'dist/ChatArchiveTool', stage / 'ChatArchiveTool')
         executable = stage / 'ChatArchiveTool/ChatArchiveTool.exe'
-    for filename in ('README.md', 'THIRD_PARTY_NOTICES.md'):
-        shutil.copy2(ROOT / filename, stage / filename)
-    shutil.copytree(ROOT / 'examples', stage / 'examples')
+    # The demo can generate private working files beside the input. Only ship
+    # known examples and the documentation linked by the packaged README.
+    for filename in (
+        'README.md', 'THIRD_PARTY_NOTICES.md', 'docs/architecture.md',
+        'docs/design.md', 'docs/psychology-requirements.txt', 'docs/releases.md',
+        'docs/validation.md', 'docs/images/analysis.png', 'docs/images/report-mobile.png',
+        'examples/sample-report.html', 'examples/synthetic-chat/README.txt',
+        'examples/synthetic-chat/messages.jsonl',
+    ):
+        destination = stage / filename
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / filename, destination)
     shutil.copytree(ROOT / 'vendor/licenses', stage / 'licenses')
     # Preserve runtime notices alongside the application's vendored licenses.
     for package in ('pyinstaller', 'packaging', 'certifi', 'Pillow', 'zstandard'):
