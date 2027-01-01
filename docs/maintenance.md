@@ -28,9 +28,11 @@ python scripts/check.py
 | 窗口能选中，文字或时间缺失 | `native/mac_sessions.swift`、`native/mac_sessions_core.swift` | 用合成辅助功能树复现，核对时间精度、昵称和跳过数 |
 | 同名文件、分批导出、文件被替换 | `local_sessions.py`、`file_intake.py`、`web/intake.js` | 列举和使用前都要核对来源，避免混入旁边的档案 |
 | QQ 独立服务、日期或保存路径 | `qq_sessions.py`、`web/qq-sessions.js`、`export_plan.py` | 连接、筛选与归档计划各自验证，保留旧目录规则 |
+| 重新导出后多出旧消息、任务停止、恢复转写 | `archive_delivery.py`、`voice_progress.py`、`core.py`、`wechat_adapter.py` | 先校验再发布，原档案不变，转写仅按消息编号、音频和模型复用 |
+| 日期偏移、同一分钟乱序、截图被当成全量 | `analysis_input.py`、`relationship.py`、`group_report.py` | 共用 `message_time` 与 `limited_history`，检查来源精度和实际收录范围 |
 | 归档后等待选本人或恢复待办 | `report_flow.py`、`pending_report.py`、`web/pending.js` | 档案身份、待办替换和原档案保留 |
 | 关系视角、情感、AI 预览 | `relationship_roles.py`、`sentiment.py`、`analysis_prompts.py`、`analysis_response.py` | 角色切换清空旧授权，检查引文、分母及[语境对照](context-validation.md) |
-| 报告数字、排版、群聊匿名性 | `report_public.py`、`relationship_report.py`、`report_figures.py`、`group_report.py` | 显示范围、HTML 与 JSON 一致性、打印和匿名字段 |
+| 报告数字、排版、群聊匿名性 | `report_public.py`、`relationship_report.py`、`report_figures.py`、`report_excerpt.py`、`group_report.py` | 显示范围、HTML 与 JSON 一致性、打印和匿名字段 |
 | 别名、对比、重复报告 | `report_history.py`、`web/history.js`、`session_workspace.py` | 历史 ID、文件完整性、筛选状态与旧索引兼容 |
 
 页面按钮发出的请求从 `web/connection.js` 进入本机服务。新增操作时，将请求大小、身份和响应格式留在 `web_http.py`。将业务分派放在 `web_actions.py`，由控制器协调互斥、取消与结果发布。日期、来源选项和目录规则由 `ExportPlan` 处理。不要在 HTTP 处理器里重复解析聊天或写报告。完整数据流见[项目结构](architecture.md)。
@@ -58,6 +60,7 @@ python scripts/check.py
 | --- | --- | --- |
 | 桌面页面、静态资源 | `python scripts/check_frontend.py` | 页面引用、静态 ID 和文件登记，动态节点需浏览器覆盖 |
 | 日期、来源与目录 | `python -m unittest discover -s tests -p test_export_plan.py` | 合法上下界、反向日期、平台与目标目录 |
+| 目录更换、旧文件或进度丢失 | `python -m unittest discover -s tests -p test_archive_delivery.py` | 同时检查 `test_source_review.py`、`test_voice_progress.py` 和 `test_session_lifetime.py` |
 | 新增 API、分析规则或状态 | `python scripts/check.py` | HTTP、控制器、报告与 Node 交互 |
 | 首页、选会话、报告或历史 | `python scripts/check.py --browser` | 基础三组加 Chromium 六组，已有基础结果时可用 `--only-browser` |
 | Mac 辅助功能解析 | `python scripts/build_mac_sessions.py` | 编译 Swift 并验证合成树，不读取真实聊天 |
@@ -83,6 +86,12 @@ PowerShell 中将第二行换成 `$env:NODE_PATH = "$PWD/.test-work/browser-tool
 2. `web_assets.py` 从入口页生成桌面公开资源清单。只嵌入报告的脚本或样式列入 `REPORT_ASSETS`，由报告写入器读取。不要开放整个目录。
 3. 同时检查浅色、深色、320 像素窄屏、键盘和减少动态效果。测试用户连续点击、退回重选、取消目录选择、旧响应迟到和报告文件移走等情形。
 
+### 更新报告样例
+
+改动图表、用词或排版后，运行 `python scripts/sample_report.py`。如果提示示例过期，运行 `python scripts/sample_report.py --write`，打开 [随包示例](../examples/sample-report.html) 核对桌面、窄屏与 A4 打印。脚本固定使用内置合成对话和朋友视角，比较时忽略生成时间。请保留合成示例的声明，避免把真实档案用于公开演示。
+
 ## 检查安装包
 
 变更版本时同步更新 `VERSION`、[首页说明](../README.md)和[更新记录](release-notes.md)。公开文档、截图和合成示例按文件名加入 `scripts/build_release.py` 的 `RELEASE_FILES`。避免递归复制工作目录或个人报告。发布前运行[原生构建与打包检查](releases.md)，再对解压后的程序确认离线启动、生成与回看。检查范围和未覆盖的真实环境见[验证记录](validation.md)。
+
+应用资源由 `scripts/runtime_assets.py` 逐项收录。新增网页资源时优先更新页面入口或报告资源表，新增依赖时核对所需文件和许可。构建完成自动检查 ZIP 内容，下载 CI 产物后可在对应提交再次运行 `python scripts/verify_release.py 下载目录`。如果提示资源不一致，先核对提交，再检查文件清单和构建目录，保留检查规则。

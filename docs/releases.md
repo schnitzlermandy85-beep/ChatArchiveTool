@@ -1,6 +1,6 @@
 # 桌面打包与 Release
 
-`.github/workflows/release.yml` 在三个原生 runner 上分别构建：
+`.github/workflows/release.yml` 在下列三个原生 runner 上分别构建。
 
 | runner | 下载包 |
 | --- | --- |
@@ -28,6 +28,14 @@ CI 使用 Python 3.12 和 Node.js 22。每个任务用 `python scripts/check.py`
 python -m pip install -r requirements-build.txt -r requirements-dev.txt
 python scripts/build_release.py --version "$(cat VERSION)"
 ```
+
+构建前，`scripts/runtime_assets.py` 会核对应用的静态文件。构建结束后，`scripts/verify_release.py` 自动检查 ZIP。收到其他平台的构建产物时，把每份 ZIP 与对应的 `.zip.sha256` 放在一起，在与构建时相同的源码提交下复查。
+
+```sh
+python scripts/verify_release.py dist/release
+```
+
+也可逐个指定 ZIP 路径，或指定包含各平台子目录的下载目录。检查器只读取指定文件或目录及下一层中的安装包，核对摘要、文件名、CRC、程序入口、内置版本、随包资料与应用资源，拒绝异常路径、个人状态和多余的网页或第三方源码。这个检查不能替代可信分发来源、系统签名验证或实际运行测试。开发构建允许文件名带 `dev`，内置版本仍应与仓库的 `VERSION` 一致。
 
 产物位于 `dist/release/`。打包仅选取程序资源、第三方许可和合成示例，不包含本机 `.wechat-packages`、真实导出、日志、密钥和虚拟环境。Mac ZIP 使用 `ditto` 保留 `.app` 的符号链接和可执行权限；Windows ZIP 必须整包解压，exe 依赖旁边的 `_internal` 目录。
 
