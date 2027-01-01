@@ -1,4 +1,5 @@
 """Loopback HTTP transport for the desktop UI, archives and JSON actions."""
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -42,7 +43,7 @@ class LocalHTTPServer(ThreadingHTTPServer):
 
         def close_when_idle():
             while self.controller.snapshot()['busy']:
-                time.sleep(.2)
+                time.sleep(0.2)
             self.shutdown()
 
         threading.Thread(target=close_when_idle, daemon=True).start()
@@ -62,7 +63,9 @@ class DesktopHandler(BaseHTTPRequestHandler):
         # URLs can include private archive names.
         pass
 
-    def send(self, code, data, content_type='application/json; charset=utf-8', *, cookie=False, archive=False):
+    def send(
+        self, code, data, content_type='application/json; charset=utf-8', *, cookie=False, archive=False
+    ):
         if not isinstance(data, bytes):
             data = json.dumps(data, ensure_ascii=False).encode('utf-8')
         self.send_response(code)
@@ -73,7 +76,9 @@ class DesktopHandler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Content-Security-Policy', ARCHIVE_CSP if archive else DESKTOP_CSP)
         if cookie:
-            self.send_header('Set-Cookie', f'archive_session={self.server.auth}; HttpOnly; SameSite=Strict; Path=/')
+            self.send_header(
+                'Set-Cookie', f'archive_session={self.server.auth}; HttpOnly; SameSite=Strict; Path=/'
+            )
         self.end_headers()
         self.wfile.write(data)
 
@@ -160,7 +165,7 @@ class DesktopHandler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get('Content-Length', 0))
             if 0 < length <= JSON_LIMIT:
-                self.connection.settimeout(.25)
+                self.connection.settimeout(0.25)
                 self.rfile.read(length)
         except (ValueError, OSError):
             pass
@@ -206,7 +211,9 @@ class DesktopHandler(BaseHTTPRequestHandler):
                 try:
                     self.server.finish_onboarding()
                 except OSError:
-                    return self.send(500, {'error': '未能保存引导状态，请检查应用数据目录的写入权限和可用空间。'})
+                    return self.send(
+                        500, {'error': '未能保存引导状态，请检查应用数据目录的写入权限和可用空间。'}
+                    )
                 return self.send(200, {'ok': True})
             result = self.server.actions.dispatch(self.server.controller, path, payload)
         except self.server.actions.UnknownRoute:

@@ -3,6 +3,7 @@
 Detection is a routing hint. The normal importers still validate the full source
 before archiving or analyzing it. No archive member is extracted here.
 """
+
 from __future__ import annotations
 
 import codecs
@@ -51,10 +52,12 @@ def _reserved(filename):
 def _local_volume(path):
     if sys.platform == 'win32':
         import ctypes
+
         # Refuse mapped network drives as well as explicit UNC paths.
         return ctypes.windll.kernel32.GetDriveTypeW(path.anchor) in (2, 3, 5, 6)
     if sys.platform == 'darwin':
         import ctypes
+
         # Darwin sys/mount.h, statfs64.f_flags at byte 64, MNT_LOCAL.
         # Python's statvfs exposes only a subset of Darwin's flags.
         info = ctypes.create_string_buffer(4096)
@@ -84,9 +87,13 @@ def _source_path(value):
         raise ValueError('请选择要导入的聊天记录')
     text = str(value)
     path = Path(text)
-    if (not path.is_absolute() or text.replace('\\', '/').startswith('//')
-            or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in text)
-            or sys.platform == 'win32' and (':' in text[2:] or _reserved(path.name) or not _local_volume(path))):
+    if (
+        not path.is_absolute()
+        or text.replace('\\', '/').startswith('//')
+        or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in text)
+        or sys.platform == 'win32'
+        and (':' in text[2:] or _reserved(path.name) or not _local_volume(path))
+    ):
         raise ValueError(_LOCAL_ONLY)
     if _link(path):
         raise ValueError('请选择聊天记录原文件或目录，不能使用链接')
@@ -155,8 +162,8 @@ def _json_header(text):
         if not colon or not isinstance(key, str):
             break
         pos = colon.end()
-        if key == 'messages' and text[pos:pos+1] == '[':
-            pos = _WHITESPACE.match(text, pos+1).end()
+        if key == 'messages' and text[pos : pos + 1] == '[':
+            pos = _WHITESPACE.match(text, pos + 1).end()
             row, _ = decoder.raw_decode(text, pos)
             header[key] = [row]
             break
@@ -172,7 +179,7 @@ def _json_hint(path):
     suffix = path.suffix.lower()
     manifest = path.name.lower() == 'manifest.json'
     size = MAX_MANIFEST_BYTES if manifest else _READ_SIZE
-    raw = _prefix(path, size+1)
+    raw = _prefix(path, size + 1)
     if manifest and len(raw) > size:
         raise ValueError('聊天清单过大，请选择单个会话')
     if suffix == '.jsonl':
@@ -205,7 +212,9 @@ def _json_hint(path):
     if not isinstance(rows, list):
         return _UNKNOWN
     first = rows[0] if rows and isinstance(rows[0], dict) else {}
-    if 'exporter_version' in data or (len(raw) > size and 'local_id' in first and 'sender_username' in first):
+    if 'exporter_version' in data or (
+        len(raw) > size and 'local_id' in first and 'sender_username' in first
+    ):
         return _session_hint(_WECHAT, data, first)
     if _row_type(first) == _QQ or isinstance(data.get('chatInfo'), dict):
         return _session_hint(_QQ, data, first)
@@ -229,12 +238,12 @@ def _zip_hint(path):
             data = json.loads(archive.read(name).decode('utf-8-sig'))
             if not isinstance(data, dict):
                 continue
-            prefix = name[:-len('manifest.json')]
+            prefix = name[: -len('manifest.json')]
             if 'chunked' in data:
                 if any(prefix + filename not in files for filename, _ in _chunks(data)):
                     raise ValueError('ZIP 缺少分块消息文件，请选择完整的 QQ 会话导出')
                 found.append(_session_hint(_QQ, data))
-            elif data.get('format') == 'chatarchive/1' and prefix+'messages.jsonl' in files:
+            elif data.get('format') == 'chatarchive/1' and prefix + 'messages.jsonl' in files:
                 found.append(_session_hint(_Hint(_platform(data), 'archive'), data))
         if len(found) > 1:
             raise ValueError('ZIP 包含多个聊天档案，请选择其中一个会话')
@@ -248,7 +257,9 @@ def _zip_hint(path):
 
 
 def _directory_hint(folder):
-    manifest, rows, wechat = (folder / name for name in ('manifest.json', 'messages.jsonl', 'chat_full_parsed.json'))
+    manifest, rows, wechat = (
+        folder / name for name in ('manifest.json', 'messages.jsonl', 'chat_full_parsed.json')
+    )
     if any(_link(f) for f in (manifest, rows, wechat)):
         raise ValueError('导出目录存在链接，请选择原始聊天文件')
     if wechat.is_file():
@@ -330,16 +341,26 @@ class FileIntake:
             raise ValueError('ZIP 损坏或格式不支持，请重新选择完整导出') from None
         except OSError:
             raise ValueError('无法读取选中的导出，请核对文件位置和访问权限') from None
-        return {'path': str(source), 'platform': hint.platform, 'kind': hint.kind, 'name': source.name,
-                **({'groupChat': True} if hint.group else {})}
+        return {
+            'path': str(source),
+            'platform': hint.platform,
+            'kind': hint.kind,
+            'name': source.name,
+            **({'groupChat': True} if hint.group else {}),
+        }
 
     def receive(self, stream, length, filename):
         if type(length) is not int or not 0 < length <= MAX_DROP_BYTES:
             raise ValueError('请选择非空且不超过 256 MB 的文件，大文件请使用本机文件选择器')
-        if (not isinstance(filename, str) or not filename or filename != filename.strip()
-                or any(ord(c) < 32 or c in '/\\:*?"<>|' for c in filename)
-                or _reserved(filename) or len(filename.encode('utf-8')) > 255
-                or Path(filename).suffix.lower() not in _EXTENSIONS):
+        if (
+            not isinstance(filename, str)
+            or not filename
+            or filename != filename.strip()
+            or any(ord(c) < 32 or c in '/\\:*?"<>|' for c in filename)
+            or _reserved(filename)
+            or len(filename.encode('utf-8')) > 255
+            or Path(filename).suffix.lower() not in _EXTENSIONS
+        ):
             raise ValueError('请拖入一个有效的 JSON、JSONL、TXT 或 ZIP 文件')
         with self._lock:
             if self._closed:

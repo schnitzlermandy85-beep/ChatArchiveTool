@@ -1,4 +1,5 @@
 """Read the desktop asset allowlist from the entry page, independent of cwd."""
+
 from html.parser import HTMLParser
 from pathlib import Path
 import re

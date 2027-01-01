@@ -3,6 +3,7 @@
 The picker holds opaque, short-lived references, not message bodies. Inspection
 is advisory: the selected source still goes through the usual import checks.
 """
+
 from __future__ import annotations
 
 import codecs
@@ -29,10 +30,28 @@ MAX_ENTRIES = 5000
 MAX_CANDIDATES = 512
 MAX_SESSIONS = 200
 _PREVIEW = 256 * 1024
-_SKIP = {'__macosx', 'resources', 'media', 'attachments', 'source-native',
-         'relationship-reports', 'node_modules', 'library', 'appdata', 'containers',
-         'db', 'database', 'databases', 'db_storage', 'filestorage', 'nt_qq',
-         'xwechat_files', 'wechat files', 'tencent files', *_MEDIA_FOLDERS}
+_SKIP = {
+    '__macosx',
+    'resources',
+    'media',
+    'attachments',
+    'source-native',
+    'relationship-reports',
+    'node_modules',
+    'library',
+    'appdata',
+    'containers',
+    'db',
+    'database',
+    'databases',
+    'db_storage',
+    'filestorage',
+    'nt_qq',
+    'xwechat_files',
+    'wechat files',
+    'tencent files',
+    *_MEDIA_FOLDERS,
+}
 _EXPIRED = '会话来源已变化或选择已失效，请重新扫描导出目录'
 
 
@@ -159,9 +178,15 @@ def _row(source, data, observed_count):
         counts = [n for _, n in _chunks(data)]
         if None not in counts:
             count = sum(counts)
-    return {'id': secrets.token_urlsafe(16), 'name': _display_name(data, path),
-            'kind': chat, 'platform': source['platform'], 'sourceKind': kind,
-            'format': label + suffix, 'count': count if type(count) is int and count >= 0 else None}
+    return {
+        'id': secrets.token_urlsafe(16),
+        'name': _display_name(data, path),
+        'kind': chat,
+        'platform': source['platform'],
+        'sourceKind': kind,
+        'format': label + suffix,
+        'count': count if type(count) is int and count >= 0 else None,
+    }
 
 
 def _label_batches(rows, items, files):
@@ -170,6 +195,7 @@ def _label_batches(rows, items, files):
     The ordinal only distinguishes sources in this listing. A matching name,
     timestamp or file size says nothing about whether the messages overlap.
     """
+
     def name_key(row):
         return unicodedata.normalize('NFKC', row['name']).casefold()
 
@@ -300,26 +326,42 @@ class LocalSessions:
         except (OSError, RuntimeError, UnicodeError):
             raise ValueError('请重新选择可读取的本机导出目录') from None
         home = Path.home().resolve()
-        if (not root.is_dir() or root == root.parent or root in (home, home.parent)
-                or root.name.casefold() in _SKIP):
+        if (
+            not root.is_dir()
+            or root == root.parent
+            or root in (home, home.parent)
+            or root.name.casefold() in _SKIP
+        ):
             raise ValueError('请选择具体的聊天导出目录')
         files, truncated = _inventory(root, stop)
-        batch_roots = {p.parents[2] for p in files if len(p.relative_to(root).parts) >= 3
-                       and p.name == '聊天记录.txt' and p.parents[1].name == 'batches'}
-        covered = {p for p in files if (p.parent in batch_roots and p.name == '聊天记录.txt')
-                   or (p.parents[1].name == 'batches' and p.parents[2] in batch_roots)}
+        batch_roots = {
+            p.parents[2]
+            for p in files
+            if len(p.relative_to(root).parts) >= 3
+            and p.name == '聊天记录.txt'
+            and p.parents[1].name == 'batches'
+        }
+        covered = {
+            p
+            for p in files
+            if (p.parent in batch_roots and p.name == '聊天记录.txt')
+            or (p.parents[1].name == 'batches' and p.parents[2] in batch_roots)
+        }
         # Process manifests before loose JSONL so their chunks never become
         # separate sessions. An incomplete export should never look complete.
-        paths = sorted(files | batch_roots, key=lambda p: (
-            p.name.lower() != 'manifest.json', p.suffix.lower() == '.jsonl', str(p)))
+        paths = sorted(
+            files | batch_roots,
+            key=lambda p: (p.name.lower() != 'manifest.json', p.suffix.lower() == '.jsonl', str(p)),
+        )
         result, items, seen = [], {}, set()
         incomplete = {p.parent for p in files if p.name.lower() == 'manifest.json'}
         attempted = 0
         with closing(FileIntake()) as intake:
             for path in paths:
                 _check(stop)
-                if path in covered or (path.suffix.lower() == '.jsonl'
-                                       and any(parent in incomplete for parent in path.parents)):
+                if path in covered or (
+                    path.suffix.lower() == '.jsonl' and any(parent in incomplete for parent in path.parents)
+                ):
                     continue
                 if len(result) >= MAX_SESSIONS or attempted >= MAX_CANDIDATES:
                     truncated = True
@@ -329,7 +371,9 @@ class LocalSessions:
                     info = _stamp(_local(path))
                     if info.identity in seen:
                         continue
-                    limit = {'.txt': MAX_TEXT, '.jsonl': MAX_ARCHIVE_BYTES}.get(path.suffix.lower(), MAX_DROP_BYTES)
+                    limit = {'.txt': MAX_TEXT, '.jsonl': MAX_ARCHIVE_BYTES}.get(
+                        path.suffix.lower(), MAX_DROP_BYTES
+                    )
                     if info.size > limit:
                         truncated = True
                         continue

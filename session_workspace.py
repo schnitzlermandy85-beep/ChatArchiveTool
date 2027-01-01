@@ -1,4 +1,5 @@
 """Local session sources and opt-in resumptions for the desktop controller."""
+
 from collections import Counter
 import os
 from pathlib import Path
@@ -45,8 +46,12 @@ def public_qq_sessions(sessions):
     frequencies = Counter(names)
     public = []
     for i, (name, c) in enumerate(zip(names, sessions)):
-        row = dict(index=i, key=secrets.token_urlsafe(18), name=name,
-                   kind='群聊' if int(c['chatType']) == 2 else '私聊')
+        row = dict(
+            index=i,
+            key=secrets.token_urlsafe(18),
+            name=name,
+            kind='群聊' if int(c['chatType']) == 2 else '私聊',
+        )
         if c.get('recent') is True or c.get('lastMsgTime'):
             row['recent'] = True
         if frequencies[name] > 1:
@@ -93,7 +98,7 @@ class SessionWorkspace:
                         raise ValueError('任务已更新，请重新选择。')
                     record = self.pending.save(flow, controller.last)
                     self.saved = (flow.id, record['id'])
-                    return {'pending':record}
+                    return {'pending': record}
                 if route == 'pending/restore':
                     flow, target, summary = self.pending.restore(identifier)
                     if controller.stop.is_set():
@@ -102,14 +107,19 @@ class SessionWorkspace:
                         controller.select_archive(target)
                         controller.flow = flow
                         self.saved = (flow.id, identifier)
-                        controller.state.update(operation='report', status='complete', stage=flow.message,
-                                                progress=100, messageCount=summary['messageCount'],
-                                                voiceCount=summary.get('voiceTranscription',{}).get('完成',0),
-                                                summary=summary)
-                    return {'ok':True}
-            if route == 'sessions/folder' and set(body)=={'path'} and isinstance(body['path'],str):
+                        controller.state.update(
+                            operation='report',
+                            status='complete',
+                            stage=flow.message,
+                            progress=100,
+                            messageCount=summary['messageCount'],
+                            voiceCount=summary.get('voiceTranscription', {}).get('完成', 0),
+                            summary=summary,
+                        )
+                    return {'ok': True}
+            if route == 'sessions/folder' and set(body) == {'path'} and isinstance(body['path'], str):
                 files = self.folders.scan(body['path'], stop=controller.stop)
-                return {'sessions':files,'truncated':self.folders.truncated}
+                return {'sessions': files, 'truncated': self.folders.truncated}
             if route == 'sessions/resolve':
                 return self.folders.resolve(_identifier(body))
             if route == 'sessions/discard' and set(body) == {'ticket'}:
@@ -118,8 +128,8 @@ class SessionWorkspace:
             if route == 'sessions/clear' and not body:
                 self.folders.clear()
                 self.clients.clear()
-                return {'ok':True}
-            if route in ('sessions/status','sessions/request','sessions/list','sessions/read'):
+                return {'ok': True}
+            if route in ('sessions/status', 'sessions/request', 'sessions/list', 'sessions/read'):
                 result = self.clients.query(route.split('/')[1], body, controller.stop)
                 if route == 'sessions/read' and result['ok']:
                     self._link_previous_report(controller, result)
@@ -129,8 +139,12 @@ class SessionWorkspace:
     def _link_previous_report(self, controller, preview):
         """Offer an exact repeat only for the current, successfully published job."""
         flow = controller.flow
-        if (not flow or flow.phase != 'complete' or not flow.bookmark
-                or not self.clients.matches(preview['ticket'], flow.source_fingerprint)):
+        if (
+            not flow
+            or flow.phase != 'complete'
+            or not flow.bookmark
+            or not self.clients.matches(preview['ticket'], flow.source_fingerprint)
+        ):
             return
         # A moved, edited or forgotten report must not block a fresh export.
         try:
@@ -141,8 +155,11 @@ class SessionWorkspace:
 
     def _export(self, controller, body):
         # Never let a page supply messages, arbitrary sender identities or AI credentials.
-        if (set(body) - {'ticket','output','selfIndex','groupChat','reportFlow'}
-                or not isinstance(body.get('output'),str) or not body['output'].strip()):
+        if (
+            set(body) - {'ticket', 'output', 'selfIndex', 'groupChat', 'reportFlow'}
+            or not isinstance(body.get('output'), str)
+            or not body['output'].strip()
+        ):
             raise ValueError('请核对会话与本机保存位置。')
         flow = ExportReport.from_payload(body.get('reportFlow'))
         if flow and not flow.include_groups:
@@ -158,10 +175,17 @@ class SessionWorkspace:
             target, summary = selection.save(destination, controller.stop, controller.log)
             with controller.lock:
                 controller.select_archive(target)
-                controller.state.update(status='complete',stage='已保存本次可见选段。',progress=100,
-                                        messageCount=summary['messageCount'],voiceCount=0,summary=summary)
+                controller.state.update(
+                    status='complete',
+                    stage='已保存本次可见选段。',
+                    progress=100,
+                    messageCount=summary['messageCount'],
+                    voiceCount=0,
+                    summary=summary,
+                )
             if flow:
                 flow.run(controller, target, summary)
+
         with controller.lock:
             if controller.state['busy']:
                 raise ValueError('当前任务尚未结束。')
@@ -169,5 +193,5 @@ class SessionWorkspace:
             if flow:
                 flow.source_fingerprint = selection.fingerprint
             controller.flow = flow
-            controller.launch('export',job)
-        return {'ok':True}
+            controller.launch('export', job)
+        return {'ok': True}
