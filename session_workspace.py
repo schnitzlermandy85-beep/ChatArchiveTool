@@ -163,10 +163,13 @@ class SessionWorkspace:
                 return {'ok': True}
             if route in ('sessions/status', 'sessions/request', 'sessions/list', 'sessions/read'):
                 result = self.clients.query(route.split('/')[1], body, controller.stop)
-                if route == 'sessions/read' and result['ok']:
-                    self._link_previous_report(controller, result)
-                return result
-        raise ValueError('无效的会话操作。')
+            elif route in ('sessions/extend', 'sessions/undo'):
+                result = self.clients.revise(route.split('/')[1], body, controller.stop)
+            else:
+                raise ValueError('无效的会话操作。')
+            if result.get('ticket'):
+                self._link_previous_report(controller, result)
+            return result
 
     def _link_previous_report(self, controller, preview):
         """Offer an exact repeat only for the current, successfully published job."""

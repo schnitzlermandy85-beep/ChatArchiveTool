@@ -4,27 +4,32 @@ Only the user's selected conversation is read. The helper never receives a
 path or a command from the page. Its short-lived preview remains in memory.
 """
 
-from collections import Counter
-from dataclasses import InitVar, dataclass, field
-import datetime as dt
-import hashlib
+from copy import copy
 import json
-from pathlib import Path
 import re
 import secrets
 import subprocess
 import sys
-import tempfile
 from threading import RLock, Timer
 import time
-import unicodedata
 
-from core import ROOT, Cancelled, save_archive, write_json
+from core import ROOT, Cancelled
+# Re-export the original bridge types used by the archive readers and fixtures.
+from mac_selection import Selection, _parse as _parse, checked_name
 
 TTL = 600
 PLATFORMS = ('WeChat', 'QQ')
 MAX_BYTES = 4 * 1024 * 1024
 EXPIRED = '当前会话选择已过期，请刷新并重新选择。'
+_EXTEND_HELP = {
+    'ambiguous_window': '请只保留客户端主窗口，在原会话中再试一次。',
+    'permission': '无法读取窗口，请在系统设置中核对辅助功能权限。',
+    'not_running': '客户端已退出。可以先保存当前选段，再登录并重新选择。',
+    'stale': '会话列表已变化。可先保存当前选段，再刷新会话列表。',
+    'no_messages': '请让带日期、昵称和文字的消息完整显示在原窗口中，再试一次。',
+    'unverified': '请手动返回同一会话，等消息显示稳定后再试一次。',
+    'unavailable': '无法核对原会话。请保持同一聊天窗口可见后重试。',
+}
 
 
 class SessionExpired(ValueError):
@@ -73,150 +78,6 @@ def _run(command, platform, session=None):
     except (ValueError, RecursionError, UnicodeError):
         raise ValueError('未获得可用的会话信息，请查看客户端状态或导入聊天文件。') from None
     return data
-
-
-def _name(value):
-    if not isinstance(value, str) or len(value) > 256 or any(ord(c) < 32 for c in value):
-        raise ValueError('无法核对会话名称，请刷新列表。')
-    if not value.strip():
-        raise ValueError('会话中的昵称不完整，请改用聊天文件。')
-    return value.strip()
-
-
-def _parse(row):
-    if not isinstance(row, dict) or row.get('timePrecision', 'minute') not in ('minute', 'second'):
-        raise ValueError
-    sender = _name(row.get('sender'))
-    text = row.get('text')
-    if not isinstance(text, str) or not text.strip() or len(text) > 100000:
-        raise ValueError
-    when = dt.datetime.fromisoformat(row['time'])
-    if when.tzinfo is None or when.year < 1990 or when.year > 2100:
-        raise ValueError
-    # Keep the local offset at this instant (including daylight saving) in
-    # both the in-memory review and the archive, even across a clock change.
-    when = when.astimezone()
-    return {
-        'sender': sender,
-        'text': text,
-        'time': when.isoformat(),
-        'timestamp': int(when.timestamp() * 1000),
-        'precision': row.get('timePrecision', 'minute'),
-        'isSelf': row.get('isSelf') if type(row.get('isSelf')) is bool else None,
-    }
-
-
-@dataclass
-class Selection:
-    platform: str
-    title: str
-    rows: list
-    skipped: int
-    group: bool
-    self_name: str | None
-    native_id: InitVar[str] = ''
-    fingerprint: bytes = field(init=False, repr=False)
-
-    def __post_init__(self, native_id):
-        # Sort actual instants across time zones. A minute-only label has no
-        # known second, so preserve window order within that entire minute.
-        coarse = {row['timestamp'] // 60000 for row in self.rows if row['precision'] == 'minute'}
-
-        def order(row):
-            stamp = row['timestamp']
-            minute = stamp // 60000
-            return minute * 60000 if minute in coarse else stamp
-
-        self.rows = sorted(self.rows, key=order)
-        # Compare the readable selection, before the user assigns an identity
-        # or a role. This short-lived digest is never written to the archive.
-        snapshot = [self.platform, native_id, self.title, self.group, self.skipped, self.rows]
-        self.fingerprint = hashlib.sha256(json.dumps(snapshot, separators=(',', ':')).encode()).digest()
-
-    @property
-    def precision(self):
-        return 'second' if all(row['precision'] == 'second' for row in self.rows) else 'minute'
-
-    @property
-    def coverage(self):
-        precision = self.precision
-        pattern = '%Y-%m-%d %H:%M:%S' if precision == 'second' else '%Y-%m-%d %H:%M'
-        return {
-            'start': dt.datetime.fromisoformat(self.rows[0]['time']).strftime(pattern),
-            'end': dt.datetime.fromisoformat(self.rows[-1]['time']).strftime(pattern),
-            'precision': precision,
-        }
-
-    def save(self, output, stop, log):
-        speakers = {row['sender'] for row in self.rows}
-        if not speakers or (not self.group and (len(speakers) != 2 or self.self_name not in speakers)):
-            raise ValueError('请核对本人和会话类型。')
-        parent = Path(output).expanduser().resolve()
-        parent.mkdir(parents=True, exist_ok=True)
-        target = parent / ('chat-' + secrets.token_hex(6))
-        normalized = []
-        for i, row in enumerate(self.rows):
-            if stop.is_set():
-                raise Cancelled('已停止保存选段。')
-            who = row['sender']
-            sender = {
-                'name': who,
-                'resolutionStatus': 'unresolved_display_name' if self.group else 'resolved',
-            }
-            if not self.group:
-                sender.update(isSelf=who == self.self_name, identitySource='user_confirmed_display_name')
-            normalized.append(
-                {
-                    'id': str(i + 1),
-                    'time': row['time'],
-                    'timestamp': row['timestamp'],
-                    'system': False,
-                    'sender': sender,
-                    'text': row['text'],
-                    'voiceText': '',
-                    'analysisText': row['text'],
-                    'parts': [{'type': 'text', 'text': row['text']}],
-                    'original': {'source': 'mac-accessibility', 'timestampPrecision': row['precision']},
-                }
-            )
-        chat = {'type': 'group' if self.group else 'private', 'name': self.title}
-        with tempfile.TemporaryDirectory(prefix='.visible-', dir=parent) as temp:
-            staged = Path(temp) / 'archive'
-            staged.mkdir()
-            manifest = save_archive(
-                normalized,
-                [],
-                {'chatInfo': chat},
-                staged,
-                {},
-                {},
-                platform=self.platform,
-                exporter='macOS Accessibility',
-                group_checked=True,
-                log=lambda _: None,
-            )
-            notices = ['仅含客户端本次可读取的带时间、发送者和正文的可见消息，较早记录与媒体未导出。']
-            if self.skipped:
-                notices.append(f'另有 {self.skipped} 个条目未能完整核对，已跳过。')
-            manifest.update(
-                historyCompleteness='visible_messages_only',
-                skippedRows=self.skipped,
-                analysisEligible=not self.group,
-                timestampPrecision=self.precision,
-                # The first displayed row may be second-precise while the
-                # next row in that same minute has a padded :00 timestamp.
-                firstTime=min(self.rows, key=lambda row: row['timestamp'])['time'],
-                lastTime=max(self.rows, key=lambda row: row['timestamp'])['time'],
-                warnings=notices,
-            )
-            if not self.group:
-                manifest['identitySource'] = 'user_confirmed_display_name'
-            write_json(staged / 'manifest.json', manifest)
-            if stop.is_set():
-                raise Cancelled('已停止保存选段。')
-            staged.rename(target)
-        log(f'已在本机保存 {len(normalized)} 条可见消息。')
-        return target, manifest
 
 
 class ClientSessions:
@@ -322,7 +183,7 @@ class ClientSessions:
         if command == 'list':
             result, items = self._list_result(platform, data)
         else:
-            result, preview = self._review_result(platform, selected, data)
+            result, preview = self._review_result(Selection.from_window(platform, selected, data))
         with self._lock:
             self.expire()
             if request is not self._request:
@@ -335,10 +196,14 @@ class ClientSessions:
                 self.platform, self.items = platform, items
             else:
                 self.preview = preview
-            self.deadline = time.monotonic() + TTL
-            self._schedule_expiry(TTL)
-            result['expiresInSeconds'] = TTL
-            return result
+            return self._renew(result)
+
+    def _renew(self, result):
+        """Called under the lock only after publishing a successful change."""
+        self.deadline = time.monotonic() + TTL
+        self._schedule_expiry(TTL)
+        result['expiresInSeconds'] = TTL
+        return result
 
     def _list_result(self, platform, data):
         """Give the page short-lived handles, keeping native row IDs in memory."""
@@ -352,7 +217,7 @@ class ClientSessions:
                 or not re.fullmatch('[0-9a-f]{64}', record['id'])
             ):
                 continue
-            name = _name(record.get('name'))
+            name = checked_name(record.get('name'))
             handle = secrets.token_urlsafe(20)
             group = record.get('isGroup')
             items[handle] = (record['id'], name, group)
@@ -370,50 +235,56 @@ class ClientSessions:
             result['omittedNames'] = omitted
         return result, items
 
-    def _review_result(self, platform, selected, data):
-        """Bind a ticket to validated rows without returning their text to the page."""
-        if (
-            data.get('scope') != 'visible'
-            or data.get('name') != selected[1]
-            or not isinstance(data.get('messages'), list)
-        ):
-            raise ValueError('会话已切换或记录范围无法确认，请重新选择。')
-        rows = []
-        skipped = data.get('skipped', 0)
-        if type(skipped) is not int or not 0 <= skipped <= 1000000:
-            raise ValueError('选段计数无效，请重新读取。')
-        for raw in data['messages']:
-            try:
-                rows.append(_parse(raw))
-            except (TypeError, ValueError, OverflowError, KeyError):
-                skipped += 1
-        if not rows:
-            raise ValueError('没有同时具备时间、昵称和文字的可见消息，请改用分享或文件导入。')
-        people = Counter(row['sender'] for row in rows)
-        distinct = {unicodedata.normalize('NFKC', name).strip().casefold() for name in people}
-        group = selected[2] is True or data.get('isGroup') is True or len(distinct) > 2
-        if len(distinct) != len(people) or (not group and len(distinct) != 2):
-            raise ValueError('本段无法区分双方。请将不同人的消息滚动到可见区域，或改用导出文件。')
-        verified = {r['sender'] for r in rows if r['isSelf'] is True}
-        rejected = {r['sender'] for r in rows if r['isSelf'] is False}
-        hint = next(iter(verified)) if len(verified) == 1 and not (verified & rejected) else None
+    @staticmethod
+    def _review_result(selection):
+        result, people = selection.review()
         ticket = secrets.token_urlsafe(20)
-        selection = Selection(platform, selected[1], rows, skipped, group, None, native_id=selected[0])
-        result = {
-            'ok': True,
-            'ticket': ticket,
-            'name': selected[1],
-            'scope': 'visible',
-            'group': group,
-            'count': len(rows),
-            'skipped': skipped,
-            'memberCount': len(people),
-            'coverage': selection.coverage,
-            'participants': []
-            if group
-            else [{'name': n, 'count': c, 'suggested': n == hint} for n, c in people.items()],
-        }
-        return result, (ticket, selection, list(people))
+        result['ticket'] = ticket
+        return result, (ticket, selection, people)
+
+    def revise(self, command, body, stop):
+        """Only a current ticket can replace a preview. Never reselect a client row."""
+        if (
+            command not in ('extend', 'undo')
+            or set(body) != {'ticket'}
+            or not self._valid_token(body['ticket'])
+        ):
+            raise ValueError('请选择当前选段。')
+        with self._lock:
+            previous = self._require_preview(body['ticket'])
+            selection = previous[1]
+            if command == 'extend':
+                selection.check_extend()
+
+        # The native helper, merging and formatting must not block cancellation,
+        # the expiry timer, or changing the selection in another local window.
+        if stop.is_set():
+            raise Cancelled('已停止读取。')
+        if command == 'undo':
+            replacement = selection.undo()
+        else:
+            data = _run('extend', selection.platform, selection.native_id)
+            if stop.is_set():
+                raise Cancelled('已停止读取。')
+            if not data['ok']:
+                with self._lock:
+                    self._require_preview(body['ticket'])
+                # The previous selection survives. Only return a known code
+                # and our own recovery instructions, never arbitrary AX text.
+                code = str(data.get('code'))
+                if code not in _EXTEND_HELP:
+                    code = 'unavailable'
+                return {'ok': False, 'code': code, 'error': _EXTEND_HELP[code] + '已保留原选段。'}
+            replacement = selection.extend(data)
+        result, preview = self._review_result(replacement)
+        with self._lock:
+            self.expire()
+            if previous is not self.preview:
+                raise SessionExpired(EXPIRED)
+            if stop.is_set():
+                raise Cancelled('已停止读取。')
+            self.preview = preview
+            return self._renew(result)
 
     def _require_preview(self, ticket):
         self.expire()
@@ -440,7 +311,13 @@ class ClientSessions:
 
     def take(self, body):
         with self._lock:
-            _, selection, people = self._require_preview(body.get('ticket'))
+            _, original, people = self._require_preview(body.get('ticket'))
+            # A revision thread may still hold the immutable reviewed rows.
+            # Bind the export identity on a separate object, preserving the
+            # fingerprint from before the user elected to treat it as a group.
+            selection = copy(original)
+            if not selection.group and len(people) != 2:
+                raise ValueError('目前只看到一位发言者。请先补齐另一位的消息，再核对身份。')
             if body.get('groupChat') is True and 'selfIndex' not in body:
                 selection.group = True
             elif (
