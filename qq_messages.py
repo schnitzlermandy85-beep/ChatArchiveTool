@@ -2,35 +2,14 @@
 from __future__ import annotations
 
 from collections import Counter
-import datetime as dt
 from pathlib import Path
 
-from analysis_input import iter_analysis_input
+from analysis_input import iter_analysis_input, message_time
 from core import Cancelled, emojis, save_archive, write_json
 
 
-_BEIJING = dt.timezone(dt.timedelta(hours=8))
 _MEDIA = {'image': '图片', 'audio': '语音', 'video': '视频', 'file': '文件', 'sticker': '表情包'}
 _NO_MEDIA = '未提供媒体 ZIP。仅导入消息和已有语音转写，图片、语音等附件保留为占位。'
-
-
-def _viewer_time(message):
-    """The viewer expects epoch milliseconds. Exporters may supply only ISO time or seconds."""
-    value = message['time']
-    if isinstance(value, str):
-        try:
-            stamp = dt.datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
-            return stamp if stamp.tzinfo else stamp.replace(tzinfo=_BEIJING)
-        except ValueError:
-            pass
-    value = message['timestamp']
-    if isinstance(value, bool):
-        return None
-    try:
-        epoch = float(value)
-        return dt.datetime.fromtimestamp(epoch / 1000 if abs(epoch) >= 1e11 else epoch, _BEIJING)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
 
 
 def _viewer_parts(message, attachments, stats, voices):
@@ -84,9 +63,14 @@ def bundle_messages(source, dest, log=print, stop=None, *, group_chat=False):
     log(_NO_MEDIA)
     records, attachments = [], []
     stats, voices = Counter(), Counter()
+    minute = meta.get('timestampPrecision') == 'minute'
     for i, message in enumerate(messages, 1):
         check()
-        stamp = _viewer_time(message)
+        # isoformat() adds seconds to a minute-only label. Preserve the
+        # source precision before conversion for the archive and its report.
+        stamp, precision = message_time(message)
+        if precision == 'minute' and not message['system']:
+            minute = True
         message['timestamp'] = round(stamp.timestamp() * 1000) if stamp else None
         message['time'] = stamp.isoformat() if stamp else None
         message['parts'] = _viewer_parts(message, attachments, stats, voices)
@@ -105,6 +89,8 @@ def bundle_messages(source, dest, log=print, stop=None, *, group_chat=False):
     result = save_archive(records, attachments, {'chatInfo': chat}, dest, dict(stats), dict(voices),
                           log=log, group_checked=True)
     result.update(mediaProvided=False, warnings=[_NO_MEDIA], historyCompleteness=meta.get('historyCompleteness', 'unknown'))
+    if minute:
+        result['timestampPrecision'] = 'minute'
     if result['isGroup']:
         result['warnings'].append('已归档群聊，可使用群聊分析。双人关系分析仅适用于私聊。')
     write_json(dest / 'manifest.json', result)

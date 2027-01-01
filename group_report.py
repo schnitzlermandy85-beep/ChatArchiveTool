@@ -217,7 +217,7 @@ def analyze_group(folder, stop=None):
             refs.append((who, *reply))
         if any(isinstance(row.get(k), str) and row[k].strip() for k in ("text", "voiceText", "analysisText")):
             texts += 1
-        when = _parse_time(row)
+        when = _parse_time(row, visible=scope == _VISIBLE, quality=meta)
         if when:
             matrix[when.weekday()][when.hour] += 1
             day = when.date().isoformat()

@@ -8,7 +8,8 @@ function setupSessions(config) {
   const search = $('sessions-search');
   const roles = new Map(config.relationshipRoles.map(r=>[r.id,r]));
   populateRoleMenu($('client-role'), roles);
-  let source, client, preview, busy = false, generation = 0, folderPath = '';
+  let source, client, preview, busy = false, folderPath = '';
+  let request, scope, expiryTimer, deadline = 0;
   const clientGuide = '通过 Mac 辅助功能读取会话列表。选中会话会切换客户端窗口，只读取可见且能核对的文字，确认后才保存。';
   const title = () => client === 'WeChat' ? '微信' : 'QQ';
   const say = (label, warning = false) => {
@@ -37,6 +38,7 @@ function setupSessions(config) {
       if (el.id !== 'sessions-close') el.disabled = busy;
     }
     if (preview) reviewControls();
+    else $('sessions-start').disabled = true;
     refresh();
   }
   function clearReview() {
@@ -53,11 +55,38 @@ function setupSessions(config) {
     setSelfRole('client');
   }
   function reset(keepFilter = false) {
+    clearTimeout(expiryTimer);
+    deadline = 0;
     clearReview();
     picker.clear(keepFilter);
     $('sessions-choices').hidden = $('sessions-request').hidden = true;
     say('');
   }
+  // Only a successful list or read grants a new lifetime. Returning to the
+  // list, choosing a destination and foregrounding the page never renew it.
+  function armExpiry(data, started) {
+    clearTimeout(expiryTimer);
+    const seconds = data.expiresInSeconds;
+    deadline = started + (Number.isFinite(seconds) ? seconds * 1000 : 0);
+    if (!expired()) expiryTimer = setTimeout(expire, deadline - Date.now());
+  }
+  function expired() {
+    if (!deadline || Date.now() < deadline) return false;
+    expire();
+    return true;
+  }
+  function expire() {
+    if (!deadline) return;
+    if (request) request.cancelled = true;
+    reset();
+    $('sessions-guide').textContent = clientGuide;
+    say('会话选择已过期。请点「刷新会话」重新选择并核对。', true);
+    // An outstanding read must release its result before accepting a retry.
+    if (!busy) void clear();
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) expired(); });
+  window.addEventListener('pageshow', expired);
+  window.addEventListener('focus', expired);
   function help(data) {
     if (data.ok !== false) return false;
     rememberSessionIssue(data.code);
@@ -106,7 +135,7 @@ function setupSessions(config) {
     });
   }
   $('sessions-open-previous').onclick = () => {
-    if (!preview?.matchingReport || busy) return;
+    if (expired() || !preview?.matchingReport || busy) return;
     openHistoryReport(preview.matchingReport.id);
   };
   $('sessions-back').onclick = async () => {
@@ -150,9 +179,10 @@ function setupSessions(config) {
   $('sessions-self').onchange = reviewControls;
   $('sessions-group').onchange = reviewControls;
   async function task(text, action) {
-    if (busy) return;
-    const seq = ++generation;
-    const valid = () => seq === generation && dialog.open;
+    if (busy || expired()) return;
+    const current = {cancelled:false};
+    request = current;
+    const valid = () => request === current && !current.cancelled && dialog.open && !expired();
     controls(false); say(text);
     try {
       await action(valid);
@@ -161,6 +191,7 @@ function setupSessions(config) {
       if (valid() && source === 'client' && error.code === 'session_expired') {
         // Refresh only the list. Never read another conversation or resubmit
         // automatically with the previous identity.
+        scope = null;
         reset(true);
         $('sessions-guide').textContent = clientGuide;
         try {
@@ -179,7 +210,7 @@ function setupSessions(config) {
       }
     } finally {
       if (valid()) controls(true);
-      else if (busy && !dialog.open) await clear();
+      else if (current === request) await clear();
     }
   }
   async function select(item) {
@@ -187,14 +218,17 @@ function setupSessions(config) {
       if (source==='folder') {
         const info=await api('sessions/resolve',{id:item.id});
         if (!valid()) return;
-        await api('sessions/clear',{});
-        if (state.localIO) renderState(await api('state'));
+        await releaseScope();
         if (!valid()) return;
         close(false);
-        await window.receiveChatFile(info.path,true);
+        await window.receiveChatFile(info.path,true,info.sourceReview);
       } else {
+        const started = Date.now();
         const data=await api('sessions/read',{platform:client,id:item.id});
-        if (valid() && !help(data)) review(data);
+        if (valid() && !help(data)) {
+          armExpiry(data, started);
+          if (valid()) review(data);
+        }
       }
     });
   }
@@ -228,7 +262,17 @@ function setupSessions(config) {
       return say('需要在系统设置的「隐私与安全性 → 辅助功能」中允许本应用。也可以直接选择聊天文件。');
     }
     say('正在读取会话列表…');
-    showChoices(await api('sessions/list', {platform:client}), valid);
+    const started = Date.now();
+    const data = await api('sessions/list', {platform:client});
+    // Even a response arriving after Close belongs to this picker. Keep its
+    // handle for cleanup without ever rendering the late names.
+    if (data.ok !== false && !data.listingId)
+      throw new Error('会话列表凭证无效，请刷新后重新选择。');
+    if (data.listingId) {
+      scope = {listingId:data.listingId};
+      if (valid()) armExpiry(data, started);
+    }
+    showChoices(data, valid);
   }
 
   async function readFolder(valid, choose) {
@@ -247,13 +291,15 @@ function setupSessions(config) {
     $('sessions-folders').hidden = false;
     $('sessions-folders').textContent = '更换目录';
     say('正在本机识别会话…');
+    scope = {folder:true};
     showChoices(await api('sessions/folder', {path:folderPath}), valid);
   }
 
   function open(type, nextClient = client) {
-    if (workspaceBusy() || busy || importFields?.pending) return;
+    if (workspaceBusy() || busy || importFields?.pending || expired()) return;
     const folder = type === 'folder';
     const retry = dialog.open && source === type && client === nextClient;
+    const ticket = preview?.ticket;
     source = type;
     client = nextClient;
     if (!retry) folderPath = '';
@@ -266,23 +312,38 @@ function setupSessions(config) {
     $('sessions-share').hidden = folder || client !== 'WeChat' || !config.wechatShareBundled;
     $('sessions-retry').textContent = folder ? '重新选择目录' : '刷新会话';
     if (!dialog.open) dialog.showModal();
-    if (folder) task('正在打开目录…', valid => readFolder(valid, !folderPath));
-    else task('正在检查客户端…', readClient);
+    task(folder ? '正在打开目录…' : '正在检查客户端…', async valid => {
+      // Revoke the old selection before a system chooser or permission check
+      // can be cancelled. Both can return without ever issuing a new list.
+      if (ticket) await api('sessions/discard', {ticket});
+      if (scope?.listingId) await releaseScope();
+      if (!valid()) return;
+      if (folder) await readFolder(valid, !folderPath);
+      else await readClient(valid);
+    });
+  }
+  async function releaseScope() {
+    if (scope) {
+      await api('sessions/clear', scope);
+      scope = null;
+    }
+    if (state.localIO === 'sessions') renderState(await api('state'));
   }
   async function clear() {
     controls(false);
     try {
-      await api('sessions/clear',{});
-      if (state.localIO) renderState(await api('state'));
+      await releaseScope();
     } catch (error) { toast(error.message); }
-    finally { controls(true); }
+    finally { scope = null; controls(true); }
   }
   async function close(discard = true) {
-    ++generation;
+    if (request) request.cancelled = true;
     folderPath = '';
     reset(); dialog.close();
-    if (!discard) controls(true);
-    else if (!busy) await clear(); // A pending read clears its result in task() on return.
+    if (!discard) {
+      request = scope = null;
+      controls(true);
+    } else if (!busy) await clear(); // A pending read clears its result in task() on return.
   }
   $('sessions-close').onclick=()=>close();
   dialog.oncancel=event=>{event.preventDefault();close()};

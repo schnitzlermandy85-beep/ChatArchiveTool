@@ -6,9 +6,12 @@ this module.  All archives are read in place; ZIP files are never extracted.
 """
 from __future__ import annotations
 
+import datetime as dt
 import io
 import json
+import math
 import pathlib
+import re
 import zipfile
 from collections.abc import Iterator
 
@@ -16,6 +19,46 @@ from collections.abc import Iterator
 MAX_ARCHIVE_BYTES = 150 * 1024 * 1024
 MAX_MANIFEST_BYTES = 2_000_000
 MAX_LINE_CHARS = 2_000_000
+_BEIJING = dt.timezone(dt.timedelta(hours=8))
+# datetime.fromisoformat accepts a bare date by adding midnight. A message
+# needs an explicit clock. Accept both basic and extended ISO representations.
+_CLOCK = re.compile(r"^\d{4}(?:-?\d{2}-?\d{2}|-?W\d{2}-?\d)[ Tt]\d{2}:?\d{2}(?P<seconds>:?\d{2})?")
+
+
+def message_time(row, *, timestamp_first=False):
+    """Return an aware instant and the source precision, or (None, None).
+
+    WeChat JSON normally supplies a Unix timestamp and a formatted display
+    string. Other exports prioritize ISO time because legacy epoch units vary.
+    Numeric zero is an unknown-time placeholder, not a 1970 conversation.
+    """
+    fields = ("timestamp", "time") if timestamp_first else ("time", "timestamp")
+    for field in fields:
+        value = row.get(field)
+        if value is None or isinstance(value, bool):
+            continue
+        minute = row.get("timestampPrecision") == "minute" or row.get("timePrecision") == "minute"
+        try:
+            text = value.strip() if isinstance(value, str) else ""
+            if text and (clock := _CLOCK.match(text)):
+                instant = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+                if instant.tzinfo is None:
+                    instant = instant.replace(tzinfo=_BEIJING)
+                minute = minute or not clock["seconds"]
+            elif field == "timestamp" or (timestamp_first and isinstance(value, (int, float))):
+                # WeChat exports may put a numeric Unix instant in "time".
+                epoch = float(value)
+                if not epoch or not math.isfinite(epoch):
+                    continue
+                instant = dt.datetime.fromtimestamp(epoch / 1000 if abs(epoch) >= 1e11 else epoch, _BEIJING)
+            else:
+                continue
+            # Reject extreme offsets that cannot be represented in report time.
+            instant.astimezone(_BEIJING)
+            return instant, "minute" if minute else "second"
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+    return None, None
 
 
 def _read_json(path: pathlib.Path, limit=MAX_ARCHIVE_BYTES):
@@ -201,8 +244,10 @@ def archive_limitations(quality: dict) -> list[str]:
         notes.append("客户端显示时间精确到秒。可见记录之间可能漏掉其他消息，间隔不能证明实际回复用时。")
     elif scope == "visible_messages_only":
         notes.append("客户端显示时间仅精确到分钟。同一分钟内无法判定实际回复用时，不能将相同时间标记解释为即时回复。")
-    elif quality.get("timestampPrecision") == "minute":
+    elif scope == "selected_messages_only" and quality.get("timestampPrecision") == "minute":
         notes.append("原始时间精确到分钟，按导入设备的本地时区解释。同一分钟内无法判定实际回复用时。")
+    elif quality.get("timestampPrecision") == "minute":
+        notes.append("记录中有时间仅精确到分钟，统计时统一按分钟计算。同一分钟内无法判定实际回复用时。")
     if quality.get("platform") == "QQ" and quality.get("mediaProvided") is False:
         notes.append("QQ 未提供媒体 ZIP。附件仅按消息类型计数，文字分析只使用消息正文和已有语音转写。")
     return notes
@@ -473,7 +518,9 @@ def normalize_analysis_message(raw, chat=None):
             raise ValueError("消息缺少统一分析正文或 QQChatExporter 内容字段")
         voice = _transcript(raw, content, elements)
         analysis = "\n".join(value for value in (text, voice) if value).strip()
+    minute = raw.get("timestampPrecision") == "minute" or raw.get("timePrecision") == "minute"
     return {"id": str(raw["id"]), "time": raw.get("time"),
+            **({"timestampPrecision": "minute"} if minute else {}),
             "timestamp": raw.get("timestamp"), "sender": normalize_sender(raw, chat or {}),
             "system": raw.get("system") is True or raw.get("type") == "system",
             "analysisText": analysis, "text": text, "voiceText": voice, "parts": parts,

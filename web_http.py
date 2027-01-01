@@ -53,7 +53,7 @@ class LocalHTTPServer(ThreadingHTTPServer):
         controller = getattr(self, 'controller', None)
         if controller is not None:
             controller.workspace.clients.clear()
-            controller.workspace.folders.clear()
+            controller.workspace.folders.clear(reviews=True)
             controller.intake.close()
             controller.screenshots.close()
 

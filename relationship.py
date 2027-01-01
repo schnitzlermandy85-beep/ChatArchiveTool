@@ -15,8 +15,8 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
-from analysis_input import archive_limitations, iter_analysis_input, sender_key
-from analysis_prompts import SYSTEM_PROMPT, analysis_system as _analysis_system
+from analysis_input import archive_limitations, iter_analysis_input, message_time, sender_key
+from analysis_prompts import SYSTEM_PROMPT as SYSTEM_PROMPT, analysis_system as _analysis_system
 from analysis_response import cited_ids as _cited_ids, parse_completion, validate_ai as _validate_ai
 from local_analysis import date_range as _date_range, interaction_statistics as _statistics, local_analysis
 from psychology_frameworks import get_framework_profile
@@ -63,29 +63,18 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
-def _parse_time(message):
-    # ISO time is authoritative when available: legacy exporters vary in units.
-    stamp = message.get("time")
-    if isinstance(stamp, str) and stamp.strip():
-        try:
-            value = dt.datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
-            if value.tzinfo is None:
-                value = value.replace(tzinfo=TZ)
-            return value.astimezone(TZ)
-        except (ValueError, OverflowError):
-            pass
-    stamp = message.get("timestamp")
-    if isinstance(stamp, bool):
+def _parse_time(message, *, visible=False, quality=None):
+    instant, precision = message_time(message)
+    if instant is None:
         return None
-    try:
-        number = float(stamp)
-        if not math.isfinite(number):
+    value = instant.astimezone(TZ)
+    if visible:
+        if not 1990 <= value.year <= 2100:
             return None
-        if abs(number) >= 100_000_000_000:
-            number /= 1000
-        return dt.datetime.fromtimestamp(number, TZ)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
+        value = value.replace(microsecond=0)
+    if precision == "minute" and quality is not None:
+        quality["timestampPrecision"] = "minute"
+    return value
 
 
 def _identity(sender):
@@ -101,18 +90,6 @@ def _identity(sender):
     if sender.get("isSelf") is True:
         return "self:explicit"
     return None
-
-
-def _visible_time(message, precision):
-    """Never promote a date heading or an unknown epoch placeholder to a message time."""
-    stamp = message.get("time")
-    if isinstance(stamp, str) and not re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", stamp.strip()):
-        message = {"timestamp": message.get("timestamp")}
-    when = _parse_time(message)
-    if when is None or not 1990 <= when.year <= 2100:
-        return None
-    # Some clients populate seconds even though the visible label has minutes.
-    return when.replace(microsecond=0) if precision == "second" else when.replace(second=0, microsecond=0)
 
 
 def _load_archive(path, stop=None):
@@ -159,7 +136,7 @@ def _load_archive(path, stop=None):
         person["count"] += 1
         if sender.get("isSelf") is True:
             person["isSelf"] = True
-        value = _visible_time(raw, quality["timestampPrecision"]) if visible else _parse_time(raw)
+        value = _parse_time(raw, visible=visible, quality=quality)
         if value is None:
             quality["invalidTimes"] += 1
             continue
@@ -177,6 +154,13 @@ def _load_archive(path, stop=None):
         records.append({"sourceId": mid, "senderId": identity, "when": value,
                         "text": text, "kinds": kinds, "voice": bool(raw.get("voiceText"))})
     _cancel(stop)
+    # A later minute-only row can lower the precision of a mixed export.
+    # Normalize before sorting, so a missing second never wins a tie.
+    if quality.get("timestampPrecision") == "minute":
+        for i, message in enumerate(records):
+            if i % 200 == 0:
+                _cancel(stop)
+            message["when"] = message["when"].replace(second=0, microsecond=0)
     # Preserve source order for simultaneous timestamps: lexical IDs are not a
     # reliable ordering of replies in legacy exports.
     records.sort(key=lambda message: message["when"])
@@ -465,7 +449,7 @@ def api_destination(endpoint, model):
         raise ValueError("请输入有效 API 地址")
     try:
         parsed = urllib.parse.urlsplit(endpoint)
-        port = parsed.port
+        _ = parsed.port  # urlsplit validates an invalid or out-of-range port on access.
     except ValueError:
         raise ValueError("API 地址格式不正确") from None
     if parsed.scheme.lower() not in ("https", "http") or not parsed.hostname:

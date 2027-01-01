@@ -36,8 +36,14 @@ const size = { width:1320, height:902 };
     assert.equal(new URL(origin).hostname,'127.0.0.1');
     const folder = path.join(dir,'来源');
     const output = path.join(dir,'另选目录');
-    const clientCalls = [];
+    const clientCalls = [], clearRequests = [];
     let directoryPicks = 0, starts = 0;
+    p.on('request', req => {
+      const u = new URL(req.url());
+      if (u.origin !== origin || !u.pathname.startsWith('/api/sessions/')) return;
+      clientCalls.push(u.pathname.split('/').pop());
+      if (u.pathname === '/api/sessions/clear') clearRequests.push(req.postDataJSON());
+    });
     await fs.mkdir(folder);
     const records = ['你好','你几点到？','下午两点','好的'].map((text,i)=>({
       id:String(i),timestamp:1790820000+i*100,sender:{uid:'id'+(i%2),name:['阿岚','小禾'][i%2]},
@@ -60,7 +66,6 @@ const size = { width:1320, height:902 };
         const target=req.postDataJSON().category==='output'?output:(++directoryPicks === 1 ? folder : '');
         return route.fulfill({json:{path:target}});
       }
-      if(u.pathname.startsWith('/api/sessions/'))clientCalls.push(u.pathname.split('/').pop());
       return route.continue();
     });
     await p.goto(origin);
@@ -85,7 +90,7 @@ const size = { width:1320, height:902 };
     await p.keyboard.press('Escape');
     await p.waitForSelector('#client-wechat:enabled');
     await require('./support_checks.cjs')(p, out);
-    assert.deepEqual(clientCalls, ['status','clear']);
+    assert.deepEqual(clientCalls, ['status']); // A status-only picker owns no listing.
     for (const width of [320,390,768,820,961,1100,1440]) {
       await p.setViewportSize({width,height:width===320?568:810});
       await p.emulateMedia({colorScheme:width%2?'dark':'light'});
@@ -202,6 +207,14 @@ const size = { width:1320, height:902 };
     const body=await report.locator('body').innerText();
     assert.match(body,/可见/);
     assert.doesNotMatch(body,/阿岚|小禾/);
+    assert.equal(await report.locator('.calendar-year').count(),0);
+    assert.match(await report.locator('.excerpt-pair').innerText(),/换人后首条/);
+    assert.deepEqual(await report.locator('.excerpt-value').allTextContents(),['1','0','7','8','0','0']);
+    for (const width of [320, 390, 800, 1320]) {
+      await report.setViewportSize({width, height:size.height});
+      assert.ok(await report.locator('.excerpt-chart').evaluate(chart =>
+        chart.scrollWidth <= chart.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1));
+    }
     await frame('report','报告注明采集范围，选段无法代表完整历史。',null,report);
     await frame('print','需要纸质版本时，打印并保存为 PDF。','#print-report',report);
     await report.close();
@@ -256,6 +269,7 @@ const size = { width:1320, height:902 };
     assert.equal(await p.evaluate(()=>state.reportFlow.relationship),'group');
     assert.match(await p.textContent('#flow-summary'),/3 位发言者/);
     assert.equal(await fs.realpath(path.dirname(await p.evaluate(()=>state.analysisArchive))),await fs.realpath(output));
+    const activeList = p.waitForResponse(origin+'/api/sessions/list');
     await p.click('#client-qq');
     await p.waitForSelector('#sessions-items button');
     await p.fill('#sessions-search','小禾');
@@ -263,7 +277,8 @@ const size = { width:1320, height:902 };
     await p.press('#sessions-search','Enter');
     await p.waitForSelector('#sessions-review');
     await p.selectOption('#sessions-self','1');
-    await p.evaluate(()=>api('sessions/clear', {})); // expire the handle without a ten-minute wait
+    const {listingId} = await (await activeList).json();
+    await p.evaluate(listingId=>api('sessions/clear', {listingId}), listingId);
     const beforeExpiry = clientCalls.length;
     await p.click('#sessions-start');
     await p.getByText(/选段已过期/).waitFor();
@@ -326,11 +341,19 @@ const size = { width:1320, height:902 };
     assert.equal(await p.getAttribute('[data-kind-filter="私聊"]','aria-pressed'),'true');
     assert.equal(await p.locator('#sessions-items button').count(),1);
     await p.setViewportSize(size);
+    const resolved = p.waitForResponse(origin+'/api/sessions/resolve');
+    const inspected = p.waitForRequest(origin+'/api/intake/inspect');
     await p.press('#sessions-search','Enter');
     await p.waitForFunction(path=>document.getElementById('source').value===path,await fs.realpath(second));
+    assert.deepEqual(clearRequests.at(-1), {folder:true});
+    const {sourceReview} = await (await resolved).json();
+    assert.ok(sourceReview);
+    assert.equal((await inspected).postDataJSON().sourceReview, sourceReview);
     assert.ok(await p.isVisible('#source-editor'));
+    const submitted = p.waitForRequest(origin+'/api/start');
     await p.click('#start');
     await p.waitForSelector('#flow-people button');
+    assert.equal((await submitted).postDataJSON().sourceReview, sourceReview);
     assert.equal(starts,1);
     const waitingJob = await p.evaluate(()=>state.reportFlow.id);
     assert.ok(await p.isDisabled('#start'));
@@ -363,6 +386,103 @@ const size = { width:1320, height:902 };
     assert.ok(await p.isHidden('#connect'));
     assert.ok(await p.isVisible('#flow-open'));
     assert.deepEqual(clientCalls.slice(beforeSwitch),[]);
+    async function shorten(command, seconds) {
+      await p.route(origin+'/api/sessions/'+command, async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        assert.equal(data.expiresInSeconds, 600);
+        await route.fulfill({response, json:{...data, expiresInSeconds:seconds}});
+      }, {times:1});
+    }
+    async function openReview() {
+      const listed = p.waitForResponse(origin+'/api/sessions/list');
+      await p.click('#client-qq');
+      await p.getByRole('button',{name:/周五交稿/}).click();
+      await p.waitForSelector('#sessions-review');
+      const {listingId} = await (await listed).json();
+      assert.match(listingId, /^[a-zA-Z0-9_-]{27}$/);
+      return {listingId};
+    }
+    async function cleared() {
+      await p.getByText(/会话选择已过期/).waitFor();
+      await p.waitForSelector('#sessions-retry:enabled');
+      assert.equal(await p.inputValue('#sessions-search'),'');
+      assert.equal(await p.locator('#sessions-items button, #sessions-self option').count(),0);
+      assert.equal(await p.textContent('#sessions-contact'),'');
+      assert.equal(await p.textContent('#sessions-existing'),'');
+      assert.ok(await p.isHidden('#sessions-review'));
+      assert.ok(await p.isDisabled('#sessions-start'));
+    }
+    // A timer clears the list without a click. A suspended tab must also
+    // notice an elapsed deadline before another client request is allowed.
+    await shorten('list', 1);
+    const beforeTimer = clientCalls.length;
+    await p.click('#client-qq');
+    await p.waitForSelector('#sessions-items button');
+    await cleared();
+    assert.deepEqual(clientCalls.slice(beforeTimer), ['status','list','clear']);
+    await p.keyboard.press('Escape');
+    await shorten('read', 10);
+    const reviewed = await openReview();
+    await p.selectOption('#sessions-self','1');
+    const beforeWake = clientCalls.length;
+    await p.evaluate(() => {
+      const now = Date.now;
+      try {
+        Date.now = () => now() + 11000;
+        document.dispatchEvent(new Event('visibilitychange'));
+      } finally { Date.now = now; }
+    });
+    await cleared();
+    assert.deepEqual(clientCalls.slice(beforeWake), ['clear']);
+    assert.deepEqual(clearRequests.at(-1), reviewed);
+    await p.keyboard.press('Escape');
+
+    // Discard before checking permissions or opening a folder chooser. Neither
+    // of these paths will obtain a replacement listing to invalidate the old one.
+    const revoked = await openReview();
+    await p.route(origin+'/api/sessions/status', route =>
+      route.fulfill({json:{ok:true, running:true, trusted:false}}), {times:1});
+    const beforeDenied = clientCalls.length;
+    await p.click('#sessions-retry');
+    await p.waitForSelector('#sessions-request');
+    assert.deepEqual(clientCalls.slice(beforeDenied), ['discard','clear','status']);
+    assert.deepEqual(clearRequests.at(-1), revoked);
+    assert.equal(await p.textContent('#sessions-contact'),'');
+    await p.keyboard.press('Escape');
+    const switched = await openReview();
+    const beforeFolder = clientCalls.length;
+    await p.click('#sessions-folders'); // Simulated chooser returns no path.
+    await p.waitForSelector('#sessions-dialog',{state:'hidden'});
+    await p.waitForSelector('#client-qq:enabled');
+    assert.deepEqual(clientCalls.slice(beforeFolder), ['discard','clear']);
+    assert.deepEqual(clearRequests.at(-1), switched);
+
+    // Close while the backend has issued a list but its response is delayed.
+    // Cleanup must use the late response's own ID, never the newest global list.
+    let resumeList, gotList;
+    const blocked = new Promise(resolve=>{resumeList=resolve});
+    const late = new Promise(resolve=>{gotList=resolve});
+    await p.route(origin+'/api/sessions/list', async route => {
+      const response = await route.fetch();
+      gotList(await response.json());
+      await blocked;
+      await route.fulfill({response});
+    }, {times:1});
+    await p.click('#client-wechat');
+    const stale = await late;
+    await p.click('#sessions-close');
+    const newer = await p.evaluate(()=>api('sessions/list',{platform:'QQ'}));
+    resumeList();
+    await p.waitForSelector('#client-wechat:enabled');
+    assert.deepEqual(clearRequests.at(-1), {listingId:stale.listingId});
+    assert.equal(await p.locator('#sessions-items button').count(),0);
+    assert.ok(await p.evaluate(async ({listingId,sessions}) => {
+      const review = await api('sessions/read',{platform:'QQ',id:sessions[0].id});
+      await api('sessions/clear',{listingId});
+      return review.ok;
+    }, newer));
+    assert.ok(clearRequests.every(body=>Object.keys(body).length === 1 && (body.folder === true || body.listingId)));
     await p.click('#client-wechat');
     await p.waitForSelector('#sessions-items button');
     assert.match(await p.innerText('#sessions-title'),/微信/);

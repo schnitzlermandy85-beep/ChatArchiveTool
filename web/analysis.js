@@ -101,7 +101,10 @@ async function inspectAnalysisArchive(flowId) {
   analysisError('');
   refreshReadiness();
   try {
-    const data = await api('analysis/inspect', { archive: source, ...(typeof flowId === 'string' ? {flowId} : {}) });
+    const data = await api('analysis/inspect', {
+      archive: source, sourceReview: window.currentSourceReview?.(source, 'analysis-archive'),
+      ...(typeof flowId === 'string' ? {flowId} : {}),
+    });
     analysis.inspection = data;
     analysis.sourcePath = source;
     invalidateAnalysisPreview();
@@ -354,8 +357,9 @@ async function prepareAnalysis() {
   try {
     const group = analysis.inspection.groupArchive;
     if (!group) validateAnalysisSettings();
-    const data = await api('analysis/prepare', group
-      ? {archive:archiveSource(), mode:'local', relationship:'group'} : analysisPayload());
+    const request = group ? {archive:archiveSource(), mode:'local', relationship:'group'} : analysisPayload();
+    request.sourceReview = window.currentSourceReview?.(request.archive, 'analysis-archive');
+    const data = await api('analysis/prepare', request);
     if (analysis.mode === 'ai') showAnalysisPreview(data);
     else {
       analysis.previewId = data.previewId;
@@ -370,11 +374,12 @@ async function prepareAnalysis() {
   }
 }
 function renderAnalysisState(data) {
-  // Re-exporting the same source can reuse the path with different contents.
+  // An identical source can reuse a freshly verified text-only archive.
   if (data.archiveRevision && analysis.revision !== data.archiveRevision) {
     analysis.revision = data.archiveRevision;
     $('analysis-custom-prompt').value = '';
     invalidateAnalysisArchive();
+    window.clearSourceReview?.('analysis-archive');
     $('analysis-archive').value = data.analysisArchive;
     $('analysis-begin').value = $('analysis-end').value = '';
     updateAnalysisMode('local');
@@ -484,6 +489,7 @@ async function loadDemo({ asOther = false } = {}) {
   showView('analysis');
   invalidateAnalysisArchive();
   updateAnalysisMode('local');
+  window.clearSourceReview?.('analysis-archive');
   $('analysis-archive').value = exampleLabel;
   $('analysis-begin').value = $('analysis-end').value = '';
   if (!(await inspectAnalysisArchive())) return;

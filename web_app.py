@@ -16,8 +16,10 @@ import urllib.parse
 import webbrowser
 from contextlib import contextmanager
 from archive_text import export_text
+from archive_delivery import publish_archive
 from core import ROOT, QCE, QCEError, bundle, Cancelled, write_json
 from export_plan import ExportPlan
+from voice_progress import VoiceProgress
 from export_plan import date_filter as date_filter  # Compatibility for existing integrations.
 from wechat_adapter import export_wechat, bundle_wechat, runtime_path
 from relationship import inspect_archive, prepare_analysis, analyze_prepared
@@ -124,12 +126,6 @@ class Controller:
             evidenceId='',
             evidenceAvailable=False,
         )
-        security = pathlib.Path.home() / '.qq-chat-exporter/security.json'
-        if security.exists():
-            try:
-                self.token = json.loads(security.read_text(encoding='utf-8'))['accessToken']
-            except Exception:
-                pass
 
     def refresh_platform(self):
         status = desktop_exporters.status()
@@ -283,7 +279,7 @@ class Controller:
     def wechat_participants(self, p):
         from wechat_native import preview_participants
 
-        if set(p) != {'source'} or not isinstance(p['source'], str) or not p['source'].strip():
+        if set(p) - {'sourceReview'} != {'source'} or not isinstance(p['source'], str) or not p['source'].strip():
             raise ValueError('请选择微信聊天 TXT 或 ZIP')
         src = pathlib.Path(p['source'].strip()).expanduser().resolve()
         if not src.exists() or not (
@@ -291,7 +287,11 @@ class Controller:
         ):
             raise ValueError('请选择微信聊天 TXT、ZIP 或对应的文件夹')
         with self.local_io('participants'):
-            return preview_participants(src, self.stop)
+            review = self.workspace.source_review(p, 'source')
+            result = preview_participants(src, self.stop)
+            if review:
+                review()
+            return result
 
     def save_text(self, p):
         with self.local_io('save-text'):
@@ -346,6 +346,9 @@ class Controller:
     def start(self, payload):
         """Bind one validated source and one optional report to a background job."""
         flow = ExportReport.from_payload(payload.get('reportFlow'))
+        if payload.get('mode') != 'import' and 'sourceReview' in payload:
+            raise ValueError('请重新选择要导入的聊天记录。')
+        review = self.workspace.source_review(payload, 'source', start_job=True)
         plan = ExportPlan.parse(payload, model_path)
         if plan.mode == 'direct' and plan.platform == 'WeChat':
             self._check_wechat_source(plan)
@@ -362,7 +365,7 @@ class Controller:
                 target = plan.target(peer)
             self.flow = flow
             operation = 'import' if plan.mode == 'import' else 'export'
-            self.launch(operation, lambda: self._save_export(plan, target, flow, client, peer))
+            self.launch(operation, lambda: self._save_export(plan, target, flow, client, peer, review))
 
     def _selected_qq(self, payload):
         # Hold the same lock through selection and launch. Reconnecting must
@@ -390,7 +393,11 @@ class Controller:
         if not self.snapshot()['wechatReady']:
             raise ValueError('请先安装 Windows 微信组件')
 
-    def _write_qq(self, plan, target, client, peer):
+    def _archive_progress(self, message):
+        # The exporter writes a private draft. Only advertise its final path.
+        self.log('正在检查生成的档案…' if '.chat-draft-' in str(message) else message)
+
+    def _write_qq(self, plan, target, client, peer, voice_options):
         source, media = plan.source, plan.media
         if client:
             options = {'messages_only': True} if plan.messages_only else {}
@@ -398,14 +405,17 @@ class Controller:
                 peer, target, plan.filters, self.log, self.stop, plan.roaming, **options
             )
         group = {'group_chat': True} if peer and int(peer['chatType']) == 2 else {}
-        summary = bundle(source, media, target, plan.model, plan.transcribe, self.log, self.stop, **group)
+        summary = bundle(
+            source, media, target, plan.model, plan.transcribe, self._archive_progress, self.stop,
+            **group, **voice_options,
+        )
         if client and getattr(client, 'roaming_partial', False) is True:
             summary['historyCompleteness'] = 'partial'
             summary.setdefault('warnings', []).append('QQ 漫游仅返回了部分结果，本次报告只覆盖收到的消息。')
             write_json(target / 'manifest.json', summary)
         return summary
 
-    def _write_wechat(self, plan, target):
+    def _write_wechat(self, plan, target, voice_options):
         source = plan.source
         if plan.mode == 'direct':
             source = export_wechat(plan.keyword, target, plan.db_dir, self.log, self.stop, plan.filters)
@@ -414,17 +424,32 @@ class Controller:
             target,
             plan.model,
             plan.transcribe,
-            self.log,
+            self._archive_progress,
             self.stop,
             plan.filters,
             **plan.confirmations,
+            **voice_options,
         )
 
-    def _save_export(self, plan, target, flow, client, peer):
-        if plan.platform == 'WeChat':
-            summary = self._write_wechat(plan, target)
-        else:
-            summary = self._write_qq(plan, target, client, peer)
+    def _save_export(self, plan, target, flow, client, peer, review):
+        has_media = plan.platform == 'WeChat' or plan.media or (client and not plan.messages_only)
+        voice = VoiceProgress(target, self.last) if has_media and plan.transcribe else None
+        voice_options = voice.options() if voice else {}
+
+        def write(staged):
+            if plan.platform == 'WeChat':
+                return self._write_wechat(plan, staged, voice_options)
+            return self._write_qq(plan, staged, client, peer, voice_options)
+
+        target, summary = publish_archive(
+            target, write, stop=self.stop, previous=self.last, review=review,
+            on_cancel=voice.pause if voice else None,
+        )
+        if voice and (target / 'transcription-cache.json').is_file():
+            try:
+                voice.finish()
+            except OSError:
+                self.log('档案已保存，但旧转写进度文件未能清理。')
         stage = '聊天档案已保存，可另存为 TXT 或 CSV，也可以继续分析。'
         if summary.get('isGroup') is True:
             stage = '群聊档案已保存，可在「关系分析」中读取并生成群聊报告。'
@@ -451,8 +476,11 @@ class Controller:
             source = str(p.get('archive') or self.state['analysisArchive'] or '').strip()
         if not source:
             raise ValueError('请先导出聊天记录，或选择已有档案文件夹')
+        review = self.workspace.source_review(p, 'archive')
         group = saved_group(source) if not p.get('flowId') else None
         if group:
+            if review:
+                review()
             return {
                 'groupArchive': True,
                 'participants': [],
@@ -461,6 +489,8 @@ class Controller:
                 'sourceFormat': 'chatarchive/1',
             }
         inspected = inspect_archive(source)
+        if review:
+            review()
         if p.get('flowId'):
             with self.lock:
                 if self.flow is None or self.flow.id != p['flowId'] or str(self.last) != source:
@@ -489,6 +519,7 @@ class Controller:
             source = str(p.get('archive') or self.state['analysisArchive'] or '').strip()
         if not source:
             raise ValueError('请选择聊天档案')
+        review = self.workspace.source_review(p, 'archive')
         options = {
             key: p[key]
             for key in ('selfId', 'selfRole', 'begin', 'end', 'customPrompt', 'batchChars', 'mode')
@@ -502,13 +533,15 @@ class Controller:
 
             destination = api_destination(p.get('endpoint'), p.get('model'))
         if p.get('relationship') == 'group':
-            if set(p) != {'archive', 'mode', 'relationship'} or options.get('mode') != 'local':
+            if set(p) - {'sourceReview'} != {'archive', 'mode', 'relationship'} or options.get('mode') != 'local':
                 raise ValueError('群聊只支持本机统计，请读取已保存的群聊档案。')
             prepared = saved_group(source)
             if not prepared:
                 raise ValueError('请从「聊天导出」整合群聊记录，核对后生成报告。')
         else:
             prepared = prepare_analysis(source, p.get('relationship', 'friend'), options)
+        if review:
+            review()
         preview_id = secrets.token_urlsafe(24)
         with self.lock:
             if self.state['busy']:
@@ -518,6 +551,7 @@ class Controller:
                 'created': time.monotonic(),
                 'prepared': prepared,
                 'destination': destination,
+                'review': review,
             }
         if prepared.get('_localOnly'):
             # The local screen needs only a handle. Avoid returning chat text, prompts
@@ -564,10 +598,10 @@ class Controller:
                 raise ValueError('AI 服务地址或模型已改变，请重新预览并授权')
             self.flow = None
             self.reset_report()
-            self.launch('analyze', lambda: self.generate_report(prepared, config))
+            self.launch('analyze', lambda: self.generate_report(prepared, config, review=preview.get('review')))
             self.analysis_preview = None
 
-    def generate_report(self, prepared, config=None, flow=None):
+    def generate_report(self, prepared, config=None, flow=None, review=None):
         # Shared publication path for manual analysis, synthetic demos and exports.
         source = pathlib.Path(prepared['_sourcePath'])
         parent = source.parent if source.is_file() else source
@@ -582,6 +616,8 @@ class Controller:
             / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3))
         )
         is_group = bool(flow and flow.is_group) or '_groupStamp' in prepared
+        if review:
+            review()
         check_group_stamp(prepared)
         evidence = None
         if is_group:
@@ -615,6 +651,8 @@ class Controller:
             staged = pathlib.Path(temporary) / 'ready'
             writer = write_group_report if is_group else write_report
             path = target / pathlib.Path(writer(report, staged)).name
+            if review:
+                review()
             with self.lock:
                 if self.stop.is_set():
                     raise Cancelled('关系分析已停止，没有发布新报告')

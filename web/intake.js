@@ -6,6 +6,28 @@ function setupIntake() {
   const launch = $('intake-start');
   const note = $('intake-state');
   let accepting = false;
+  // Keep each page's selections in memory only. The export form remembers
+  // separate source paths for QQ and WeChat when switching platforms.
+  const reviews = new Map();
+  function fieldKey(field) {
+    if (field === 'source') return 'source-' + platform;
+    if (field === 'analysis-archive') return field;
+  }
+  function bindReview(field, path, key) {
+    const slot = fieldKey(field);
+    // An explicit edit or a new unreviewed selection must not inherit a
+    // previous review, even if the user enters the same path again.
+    if (slot) reviews.set(slot, key ? {path, key} : null);
+  }
+  window.clearSourceReview = field => bindReview(field);
+  window.currentSourceReview = (path, field = activeView === 'analysis' ? 'analysis-archive' : 'source') => {
+    let review = reviews.get(fieldKey(field));
+    if (field === 'source' && review === undefined)
+      review = reviews.get(platform === 'QQ' ? 'source-WeChat' : 'source-QQ');
+    // The server checks expiry. Dropping an expired key here would turn a
+    // reviewed selection into an unchecked manual import.
+    if (review && review.path === path && $(field).value === path) return review.key;
+  };
   function message(text, warning = false) {
     note.textContent = text;
     note.hidden = !text;
@@ -26,7 +48,7 @@ function setupIntake() {
     if (!response.ok) throw new Error(info.error || '读取文件失败');
     return info;
   }
-  async function accept(input, replace = false) {
+  async function accept(input, replace = false, sourceReview) {
     if (accepting || workspaceBusy() || importFields.pending) {
       toast('请先完成当前任务，再打开聊天文件。');
       return false;
@@ -46,17 +68,25 @@ function setupIntake() {
     message('正在本机识别文件…');
     try {
       const nativePath = typeof input === 'string';
-      const info = nativePath ? await api('intake/inspect', {path:input}) : await upload(input);
+      const reviewed = sourceReview !== undefined;
+      if (reviewed && (!nativePath || input !== input.trim() ||
+          typeof sourceReview !== 'string' || !sourceReview.trim()))
+        throw new Error('会话选择已失效，请重新扫描导出目录。');
+      const info = nativePath ? await api('intake/inspect', {
+        path:input, ...(reviewed ? {sourceReview} : {}),
+      }) : await upload(input);
       // A status poll can still show our completed local read.
       if (state.localIO === 'intake') renderState(await api('state'));
       intakePending = false;
       if (workspaceBusy()) throw new Error('当前任务尚未结束，请完成后重新选择。');
+      if (reviewed && info.path !== input) throw new Error('会话来源已变化，请重新扫描导出目录。');
       if (info.kind === 'archive') {
         message('');
         if (analysis.previewId && !confirm('打开档案会清除现有 AI 预览。继续吗？')) return false;
         showView('analysis');
         updateAnalysisMode('local');
         $('analysis-archive').value = info.path;
+        bindReview('analysis-archive', info.path, sourceReview);
         $('analysis-begin').value = $('analysis-end').value = $('analysis-custom-prompt').value = '';
         invalidateAnalysisArchive();
         return await inspectAnalysisArchive();
@@ -67,6 +97,7 @@ function setupIntake() {
       mode = 'import';
       updatePlatform();
       $('source').value = info.path;
+      bindReview('source', info.path, sourceReview);
       if (platform === 'QQ') $('media').value = '';
       importFields.reset(info.kind, info.groupChat === true);
       flowUI?.prepareNext();
@@ -96,7 +127,12 @@ function setupIntake() {
       if (path) await accept(path, true);
     } catch (error) { toast(error.message); }
   });
-  $('source').addEventListener('input', () => message(''));
+  for (const field of ['source', 'analysis-archive']) {
+    $(field).addEventListener('input', () => {
+      window.clearSourceReview(field);
+      if (field === 'source') message('');
+    }, true);
+  }
   document.querySelectorAll('[data-platform],[data-mode]').forEach(button =>
     button.addEventListener('click', () => message('')));
   if (!window.chatArchiveDesktop) {

@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
-import uuid
 import os
 from pathlib import Path
 import platform
@@ -13,14 +12,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import time
 import urllib.request
 import zipfile
 
-from core import ROOT, Cancelled, child_command, write_json
+from core import ROOT, Cancelled, write_json
 from platform_support import data_root
-from wechat_preflight import inspect_wechat
+from wechat_preflight import inspect_wechat as inspect_wechat  # Legacy adapter entry point.
 
 QCE_VERSION = 'v6.3.2'
 WXVAULT_VERSION = 'v0.1.0'
@@ -373,7 +371,8 @@ def run_wxvault(args, stop=None, timeout=300):
 def refresh_qce_token():
     path = Path.home() / '.qq-chat-exporter/security.json'
     try:
-        value = json.loads(path.read_text(encoding='utf-8')).get('accessToken', '')
+        data = json.loads(path.read_text(encoding='utf-8'))
+        value = data.get('accessToken', '') if isinstance(data, dict) else ''
         return value if isinstance(value, str) else ''
     except (OSError, ValueError):
         return ''

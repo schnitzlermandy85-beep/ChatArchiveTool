@@ -97,7 +97,7 @@ function createImportFields() {
   async function preview() {
     if (workspaceBusy() || request || !reviewSource()) return;
     reset();
-    const current = { source };
+    const current = { source, sourceReview: window.currentSourceReview?.(source, 'source') };
     request = current;
     check.textContent = '读取中…';
     status.textContent = '正在本机核对发言人数…';

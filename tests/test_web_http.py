@@ -157,4 +157,4 @@ class DesktopHTTPTests(unittest.TestCase):
         self.controller.intake.close.assert_called_once_with()
         self.controller.screenshots.close.assert_called_once_with()
         self.controller.workspace.clients.clear.assert_called_once_with()
-        self.controller.workspace.folders.clear.assert_called_once_with()
+        self.controller.workspace.folders.clear.assert_called_once_with(reviews=True)

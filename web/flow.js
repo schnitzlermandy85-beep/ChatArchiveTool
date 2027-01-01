@@ -185,6 +185,7 @@ function setupReportFlow(config) {
     if (analysis.previewId && analysis.mode === 'ai' &&
         !confirm('打开本次导出会清除尚未发送的 AI 预览，继续吗？')) return;
     showView('analysis');
+    window.clearSourceReview?.('analysis-archive');
     $('analysis-archive').value = path;
     $('analysis-begin').value = $('analysis-end').value = '';
     invalidateAnalysisArchive();

@@ -1,6 +1,6 @@
 """Reusable local QCE adapter. No account login or cloud transcription implemented here."""
 from __future__ import annotations
-import json, pathlib, zipfile, hashlib, shutil, time, datetime, urllib.request, urllib.parse, threading, csv, re, wave, io
+import json, pathlib, zipfile, hashlib, time, urllib.request, urllib.parse, threading, wave
 from collections import Counter
 ROOT=pathlib.Path(__file__).resolve().parent
 class Cancelled(Exception):pass
@@ -268,8 +268,8 @@ class Transcriber:
   segments,_=self.model.transcribe(a,language='zh',beam_size=5,vad_filter=True,condition_on_previous_text=False)
   return ''.join(s.text for s in segments).strip()
 
-def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,cache_seed=None,*,group_chat=False):
- from analysis_input import IdentityCheck,chat_metadata,group_signal,normalize_sender,reply_target
+def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,cache_seed=None,*,group_chat=False,resume=None):
+ from analysis_input import IdentityCheck,chat_metadata,group_signal,message_time,normalize_sender,reply_target
  if media_zip is None or not str(media_zip).strip():
   from qq_messages import bundle_messages
   return bundle_messages(source,dest,log,stop,group_chat=group_chat)
@@ -300,9 +300,10 @@ def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,ca
  cache_file=dest/'transcription-cache.json';cache=json.loads(cache_file.read_text(encoding='utf-8')) if cache_file.exists() else {};engine=None
  # Paired media can disqualify a group, but cannot establish who the user is.
  chat=chat_metadata(meta,group_chat=group_chat or group_signal(native));check=IdentityCheck(chat)
+ minute=meta.get('timestampPrecision')=='minute'
  seed=cache_seed or {};normalized=[];attachments=[];stats=Counter();voice_states=Counter()
  for i,m in enumerate(msgs):
-  if stop.is_set():raise Cancelled('处理已停止；已完成的转写已保存，使用同一输出目录可继续')
+  if stop.is_set():raise Cancelled('已停止整合聊天记录。')
   content=m.get('content',{});elements=content.get('elements',[]);parts=[];body=[];voice_text=[];seen_media=set()
   for e in elements:
    typ=e.get('type');d=e.get('data') or {}
@@ -316,12 +317,14 @@ def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,ca
     if not path:stats['missing_'+kind]+=1
     if typ=='audio':
      digest=hashlib.sha256(path.read_bytes()).hexdigest() if path else None;key=f'{m["id"]}:{digest}:{model}'
-     prior=m.get('voiceTranscription') or {};prior_text=prior.get('text') or content.get('voiceTranscript')
+     prior=m.get('voiceTranscription') or {}
      if prior.get('status') in ('完成','未识别出语音'):
       result={'status':prior['status'],'text':prior.get('text',''),'origin':'source','machineGenerated':True}
      elif str(m['id']) in seed and seed[str(m['id'])].get('状态') in ('完成','未识别出语音'):
       sr=seed[str(m['id'])];result={'status':sr['状态'],'text':sr['转写'],'origin':'seed','machineGenerated':True}
      elif key in cache and cache[key]['status'] in ('完成','未识别出语音'):result=cache[key]
+     elif transcribe and path and resume and (saved:=resume(key)):
+      result=cache[key]=saved;write_json(cache_file,cache)
      elif not path:result={'status':'缺失音频','text':''}
      elif not transcribe:result={'status':'未转写','text':''}
      else:
@@ -347,9 +350,12 @@ def bundle(source,media_zip,dest,model='',transcribe=True,log=print,stop=None,ca
   text=''.join(parts);unicode_emoji=emojis(text);stats['unicodeEmoji']+=len(unicode_emoji)
   sender=normalize_sender(m,chat);system=bool(m.get('system') or m.get('type')=='system')
   check.observe(m,sender,system)
+  if not minute and not system and message_time(m)[1]=='minute':minute=True
   normalized.append({'id':str(m['id']),'timestamp':m.get('timestamp'),'time':m.get('time'),'sender':sender,'system':system,'text':text,'voiceText':'\n'.join(voice_text),'analysisText':'\n'.join([t for t in [text,*voice_text] if t]),'emoji':unicode_emoji,'parts':body,'original':m,**(target or {})})
   if i%100==0 or i==len(msgs)-1:log(f'处理消息 {i+1}/{len(msgs)}，语音：'+str(dict(voice_states)))
- return save_archive(normalized,attachments,{'chatInfo':{**(meta.get('chatInfo') or {}),**chat}},dest,dict(stats),dict(voice_states),log=log,group_checked=True)
+ metadata={'chatInfo':{**(meta.get('chatInfo') or {}),**chat}}
+ if minute:metadata['timestampPrecision']='minute'
+ return save_archive(normalized,attachments,metadata,dest,dict(stats),dict(voice_states),log=log,group_checked=True)
 
 def save_archive(normalized,attachments,meta,dest,stats,voice_states,platform='QQ',exporter='QQChatExporter',log=print,*,group_checked=False):
  from analysis_input import group_signal
@@ -362,6 +368,7 @@ def save_archive(normalized,attachments,meta,dest,stats,voice_states,platform='Q
   for m in normalized:f.write(json.dumps(m,ensure_ascii=False)+'\n')
  write_json(dest/'media-manifest.json',attachments)
  summary={'format':'chatarchive/1','platform':platform,'chat':meta.get('chatInfo',{}),'messageCount':len(msgs),'firstTime':msgs[0].get('time'),'lastTime':msgs[-1].get('time'),'media':stats,'voiceTranscription':dict(voice_states),'historyCompleteness':'unknown','sourceExporter':exporter,'originalMediaNotRecoverable':True}
+ if meta.get('timestampPrecision')=='minute':summary['timestampPrecision']='minute'
  is_group=group_signal(meta)
  if group_checked or is_group:summary['isGroup']=is_group
  if is_group:summary['analysisEligible']=False

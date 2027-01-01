@@ -133,13 +133,18 @@ def dispatch(controller, path, payload):
     match route:
         case 'intake/inspect':
             if (
-                set(payload) != {'path'}
+                set(payload) - {'path', 'sourceReview'}
+                or 'path' not in payload
                 or not isinstance(payload['path'], str)
                 or not payload['path'].strip()
             ):
                 raise ValueError('请选择聊天文件或文件夹')
             with controller.local_io('intake'):
-                return controller.intake.inspect(payload['path'])
+                review = controller.workspace.source_review(payload, 'path') if 'sourceReview' in payload else None
+                result = controller.intake.inspect(payload['path'])
+                if review:
+                    review()
+                return result
         case 'analysis/evidence':
             return controller.read_evidence(payload)
         case 'wechat/participants':

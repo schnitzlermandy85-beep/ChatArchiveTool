@@ -1,6 +1,7 @@
 """Local session sources and opt-in resumptions for the desktop controller."""
 
 from collections import Counter
+from functools import partial
 import os
 from pathlib import Path
 import secrets
@@ -73,6 +74,16 @@ class SessionWorkspace:
         self.pending = PendingReport(root)
         self.saved = None
 
+    def source_review(self, body, field, *, start_job=False):
+        """Bind the folder picker handle to the same path across background work."""
+        if 'sourceReview' not in body:
+            return None
+        if start_job:
+            return self.folders.bind_review(body['sourceReview'], body.get(field))
+        check = partial(self.folders.check_review, body['sourceReview'], body.get(field))
+        check()
+        return check
+
     def consume_saved(self, controller, flow):
         if self.saved and self.saved[0] == flow.id:
             _, saved_id = self.saved
@@ -124,6 +135,12 @@ class SessionWorkspace:
                 return self.folders.resolve(_identifier(body))
             if route == 'sessions/discard' and set(body) == {'ticket'}:
                 self.clients.discard(body['ticket'])
+                return {'ok': True}
+            if route == 'sessions/clear' and set(body) == {'listingId'}:
+                self.clients.clear_listing(body['listingId'])
+                return {'ok': True}
+            if route == 'sessions/clear' and set(body) == {'folder'} and body['folder'] is True:
+                self.folders.clear()
                 return {'ok': True}
             if route == 'sessions/clear' and not body:
                 self.folders.clear()

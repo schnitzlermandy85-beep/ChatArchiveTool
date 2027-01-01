@@ -15,6 +15,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+from threading import RLock, Timer
 import time
 import unicodedata
 
@@ -117,9 +118,16 @@ class Selection:
     fingerprint: bytes = field(init=False, repr=False)
 
     def __post_init__(self, native_id):
-        # AX order and displayed wall times need not be chronological. Keep
-        # the review and export on the same stable ordering of actual instants.
-        self.rows = sorted(self.rows, key=lambda row: row['timestamp'])
+        # Sort actual instants across time zones. A minute-only label has no
+        # known second, so preserve window order within that entire minute.
+        coarse = {row['timestamp'] // 60000 for row in self.rows if row['precision'] == 'minute'}
+
+        def order(row):
+            stamp = row['timestamp']
+            minute = stamp // 60000
+            return minute * 60000 if minute in coarse else stamp
+
+        self.rows = sorted(self.rows, key=order)
         # Compare the readable selection, before the user assigns an identity
         # or a role. This short-lived digest is never written to the archive.
         snapshot = [self.platform, native_id, self.title, self.group, self.skipped, self.rows]
@@ -195,6 +203,10 @@ class Selection:
                 skippedRows=self.skipped,
                 analysisEligible=not self.group,
                 timestampPrecision=self.precision,
+                # The first displayed row may be second-precise while the
+                # next row in that same minute has a padded :00 timestamp.
+                firstTime=min(self.rows, key=lambda row: row['timestamp'])['time'],
+                lastTime=max(self.rows, key=lambda row: row['timestamp'])['time'],
                 warnings=notices,
             )
             if not self.group:
@@ -208,20 +220,69 @@ class Selection:
 
 
 class ClientSessions:
+    """One short-lived list and at most one reviewed selection per local server."""
+
     def __init__(self):
+        self._lock = RLock()
+        self._timer = None
         self.clear()
 
     def clear(self):
-        self.platform = self.preview = None
-        self.items = {}
-        self.deadline = 0
+        with self._lock:
+            self._request = object()
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self._listing_id = None
+            self.platform = self.preview = None
+            self.items = {}
+            self.deadline = 0
+
+    @staticmethod
+    def _valid_token(value):
+        # token_urlsafe(20) issues 27 URL-safe characters.
+        return isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_-]{27}', value) is not None
+
+    def clear_listing(self, listing_id):
+        """Closing an older window must never clear a newer list or selection."""
+        if not self._valid_token(listing_id):
+            raise ValueError('会话列表凭证无效，请刷新并重新选择。')
+        with self._lock:
+            self.expire()
+            if self._listing_id and secrets.compare_digest(self._listing_id, listing_id):
+                self.clear()
 
     def expire(self):
-        if self.deadline and time.monotonic() >= self.deadline:
+        # Requests must still respect the deadline if a timer thread runs late.
+        with self._lock:
+            if self.deadline and time.monotonic() >= self.deadline:
+                self.clear()
+
+    def _schedule_expiry(self, delay):
+        if self._timer is not None:
+            self._timer.cancel()
+        # A cancelled callback may already be waiting for the lock. Pass an
+        # opaque generation only, never the ticket or the selection itself.
+        self._timer_generation = object()
+        self._timer = Timer(delay, self._on_timeout, args=(self._timer_generation,))
+        self._timer.daemon = True
+        try:
+            self._timer.start()
+        except RuntimeError:
             self.clear()
+            raise ValueError('无法设置会话有效期，请重新选择。') from None
+
+    def _on_timeout(self, generation):
+        with self._lock:
+            if self._timer is None or generation is not self._timer_generation:
+                return
+            remaining = self.deadline - time.monotonic()
+            if remaining > 0:
+                self._schedule_expiry(remaining)
+            else:
+                self.clear()
 
     def query(self, command, body, stop):
-        self.expire()
         platform = body.get('platform')
         if platform not in PLATFORMS or command not in ('status', 'request', 'list', 'read'):
             raise ValueError('请选择微信或 QQ。')
@@ -229,13 +290,20 @@ class ClientSessions:
         if set(body) != expected:
             raise ValueError('请重新选择会话。')
         selected = None
-        if command == 'read':
-            self.preview = None
-            selected = self.items.get(body['id']) if isinstance(body['id'], str) else None
-            if self.platform != platform or not selected:
-                raise SessionExpired(EXPIRED)
-        elif command == 'list':
-            self.clear()
+        with self._lock:
+            self.expire()
+            if command == 'read':
+                selected = self.items.get(body['id']) if isinstance(body['id'], str) else None
+                if self.platform != platform or not selected:
+                    raise SessionExpired(EXPIRED)
+                self.preview = None
+                self._request = object()
+            elif command == 'list':
+                self.clear()
+            request = self._request
+
+        # Keep the helper and parsing outside the lock. The list can still
+        # expire while a window responds, and closing the app must not wait.
         data = _run(command, platform, selected[0] if selected else None)
         if stop.is_set():
             raise Cancelled('已停止读取。')
@@ -252,8 +320,25 @@ class ClientSessions:
                 'running': data.get('running') is True,
             }
         if command == 'list':
-            return self._list_result(platform, data)
-        return self._review_result(platform, selected, data)
+            result, items = self._list_result(platform, data)
+        else:
+            result, preview = self._review_result(platform, selected, data)
+        with self._lock:
+            self.expire()
+            if request is not self._request:
+                raise SessionExpired(EXPIRED)
+            if stop.is_set():
+                raise Cancelled('已停止读取。')
+            if command == 'list':
+                self._listing_id = secrets.token_urlsafe(20)
+                result['listingId'] = self._listing_id
+                self.platform, self.items = platform, items
+            else:
+                self.preview = preview
+            self.deadline = time.monotonic() + TTL
+            self._schedule_expiry(TTL)
+            result['expiresInSeconds'] = TTL
+            return result
 
     def _list_result(self, platform, data):
         """Give the page short-lived handles, keeping native row IDs in memory."""
@@ -279,12 +364,11 @@ class ClientSessions:
                     'kind': '群聊' if group is True else '私聊' if group is False else '待确认',
                 }
             )
-        self.platform, self.items, self.deadline = platform, items, time.monotonic() + TTL
         result = {'ok': True, 'sessions': sessions, 'truncated': len(data['sessions']) > 2000}
         omitted = data.get('omittedNames')
         if type(omitted) is int and 0 < omitted <= 2000:
             result['omittedNames'] = omitted
-        return result
+        return result, items
 
     def _review_result(self, platform, selected, data):
         """Bind a ticket to validated rows without returning their text to the page."""
@@ -315,9 +399,7 @@ class ClientSessions:
         hint = next(iter(verified)) if len(verified) == 1 and not (verified & rejected) else None
         ticket = secrets.token_urlsafe(20)
         selection = Selection(platform, selected[1], rows, skipped, group, None, native_id=selected[0])
-        self.preview = (ticket, selection, list(people))
-        self.deadline = time.monotonic() + TTL
-        return {
+        result = {
             'ok': True,
             'ticket': ticket,
             'name': selected[1],
@@ -331,6 +413,7 @@ class ClientSessions:
             if group
             else [{'name': n, 'count': c, 'suggested': n == hint} for n, c in people.items()],
         }
+        return result, (ticket, selection, list(people))
 
     def _require_preview(self, ticket):
         self.expire()
@@ -339,32 +422,35 @@ class ClientSessions:
         return self.preview
 
     def discard(self, ticket):
-        # token_urlsafe(20) issues 27 URL-safe characters. A delayed Back or
-        # retry is a successful no-op once its own preview has gone away.
-        self.expire()
-        if not isinstance(ticket, str) or not re.fullmatch(r'[A-Za-z0-9_-]{27}', ticket):
+        # A delayed Back or retry is a no-op once its own preview has gone away.
+        if not self._valid_token(ticket):
             raise ValueError('选段凭证无效，请刷新并重新选择。')
-        if self.preview and secrets.compare_digest(self.preview[0], ticket):
-            self.preview = None
+        with self._lock:
+            self.expire()
+            if self.preview and secrets.compare_digest(self.preview[0], ticket):
+                self.preview = None
 
     def matches(self, ticket, fingerprint):
-        return self._require_preview(ticket)[1].fingerprint == fingerprint
+        with self._lock:
+            return self._require_preview(ticket)[1].fingerprint == fingerprint
 
     def check_ticket(self, ticket):
-        self._require_preview(ticket)
+        with self._lock:
+            self._require_preview(ticket)
 
     def take(self, body):
-        _, selection, people = self._require_preview(body.get('ticket'))
-        if body.get('groupChat') is True and 'selfIndex' not in body:
-            selection.group = True
-        elif (
-            not selection.group
-            and 'groupChat' not in body
-            and type(body.get('selfIndex')) is int
-            and 0 <= body['selfIndex'] < len(people)
-        ):
-            selection.self_name = people[body['selfIndex']]
-        else:
-            raise ValueError('请确认同一个群聊或核对本人。')
-        self.clear()
-        return selection
+        with self._lock:
+            _, selection, people = self._require_preview(body.get('ticket'))
+            if body.get('groupChat') is True and 'selfIndex' not in body:
+                selection.group = True
+            elif (
+                not selection.group
+                and 'groupChat' not in body
+                and type(body.get('selfIndex')) is int
+                and 0 <= body['selfIndex'] < len(people)
+            ):
+                selection.self_name = people[body['selfIndex']]
+            else:
+                raise ValueError('请确认同一个群聊或核对本人。')
+            self.clear()
+            return selection

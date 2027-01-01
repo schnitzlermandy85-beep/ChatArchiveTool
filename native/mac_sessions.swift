@@ -29,6 +29,11 @@ private final class AccessibleElement: ChatElement {
     lazy var value = string("AXValue")
     var selected: Bool? { attribute("AXSelected") as? Bool }
 
+    func sameElement(as other: ChatElement) -> Bool {
+        guard let other = other as? AccessibleElement else { return false }
+        return CFEqual(element, other.element)
+    }
+
     func mainWindow() throws -> AccessibleElement {
         guard let raw = attribute("AXMainWindow"), CFGetTypeID(raw) == AXUIElementGetTypeID()
         else { throw SessionFailure.unavailable }

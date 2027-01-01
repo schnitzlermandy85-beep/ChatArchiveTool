@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import threading
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -21,6 +20,35 @@ class ConnectionGuideTests(unittest.TestCase):
         for target in ('desktop_exporters.inspect_wechat', 'wechat_preflight.inspect_wechat'):
             mock = patch(target, return_value={'blocked': False, 'code': 'eligible'})
             mock.start(); self.addCleanup(mock.stop)
+
+    def test_home_screen_and_offline_work_never_load_local_qce_credentials(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, 'home', return_value=home))
+        path = home / '.qq-chat-exporter' / 'security.json'
+        path.parent.mkdir()
+        path.write_text('{"accessToken":"synthetic-only"}', encoding='utf-8')
+        opened = []
+        read = Path.read_text
+
+        def monitor(file, *args, **kwargs):
+            if file == path:
+                opened.append(file)
+            return read(file, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', monitor):
+            controller = web_app.Controller()
+            self.addCleanup(controller.intake.close)
+            self.addCleanup(controller.screenshots.close)
+            self.assertFalse(web_app._desktop_config(controller)['tokenDetected'])
+            self.assertNotIn('synthetic-only', str(controller.snapshot()))
+            self.assertEqual(opened, [])
+            with patch.object(desktop, 'local_port_open', return_value=True), patch('web_app.QCE') as qce:
+                qce.return_value.sessions.return_value = []
+                controller.prepare_qq({})
+            self.assertEqual(opened, [path])
+            self.assertEqual(controller.token, 'synthetic-only')
+            path.write_text('[]', encoding='utf-8')
+            self.assertEqual(desktop.refresh_qce_token(), '')
 
     def test_account_selection_is_explicit_when_multiple_accounts_exist(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):

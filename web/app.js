@@ -316,6 +316,7 @@ function payload() {
       platform,
       mode,
       source: $('source').value.trim(),
+      sourceReview: window.currentSourceReview?.($('source').value.trim(), 'source'),
       media,
       ...(confirmedSelf ? { confirmedSelf } : {}),
       ...(confirmedGroup ? {confirmedGroup} : {}),
@@ -399,6 +400,7 @@ $('analyze-export').addEventListener('click', async () => {
   if (workspaceBusy() || !state.analysisArchive) return;
   showView('analysis');
   // A new export can legitimately reuse the previous folder.
+  window.clearSourceReview?.('analysis-archive');
   $('analysis-archive').value = state.analysisArchive;
   invalidateAnalysisArchive();
   await inspectAnalysisArchive();
@@ -414,6 +416,7 @@ async function browseAnalysis(kind) {
   try {
     const data = await api('browse', { kind, category: 'messages' });
     if (data.path) {
+      window.clearSourceReview?.('analysis-archive');
       $('analysis-archive').value = data.path;
       invalidateAnalysisArchive();
     }
@@ -616,7 +619,7 @@ const appConfig = api('config');
     $('output').value = config.output;
     $('model').value = config.model;
     $('address').value = config.address;
-    $('token').placeholder = config.tokenDetected ? '已自动读取本机令牌；无需填写' : '请输入 QCE 访问令牌';
+    $('token').placeholder = config.tokenDetected ? '留空沿用已连接的令牌' : '留空时，连接 QCE 才会读取本机令牌';
     state.wechatReady = config.wechatReady;
     updatePlatform();
     setupSourcePicker(config);

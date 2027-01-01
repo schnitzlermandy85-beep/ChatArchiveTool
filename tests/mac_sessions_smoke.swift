@@ -10,6 +10,7 @@ private final class Node: ChatElement {
     var value: String
     var selected: Bool?
     var nodes: [Node]
+    var backing = NSObject()
     var reads = [Bool]()
     var selections = 0
     var onSelect: ((ChatElement?) -> Bool)?
@@ -26,6 +27,11 @@ private final class Node: ChatElement {
         reads.append(visibleOnly)
         onRead?()
         return nodes
+    }
+
+    func sameElement(as other: ChatElement) -> Bool {
+        guard let other = other as? Node else { return false }
+        return backing === other.backing
     }
 
     func select(name: String, in container: ChatElement?) -> Bool {
@@ -54,7 +60,117 @@ private func expect(_ code: SessionFailure, _ operation: () throws -> Void) thro
 
 @main
 private enum Tests {
+    // Same two speakers and timestamps on both sides of a transition. Only
+    // fresh, stable readable content can distinguish the two conversations.
+    static func delayedPane() throws {
+        let old = Node("AXRow", "session_item_A")
+        let target = Node("AXRow", "session_item_B")
+        let title = Node("AXStaticText", "chat_title", "A")
+        let list = Node("AXList", "session_list", "", [old, target])
+        let pane = Node("AXTable", "chat_message_list")
+        let window = Node("AXWindow", "", "", [list, title, pane])
+        func rows(_ label: String) -> [Node] {
+            [message("甲", "2026-01-01 10:00", label + "1"),
+             message("乙", "2026-01-01 10:01", label + "2")]
+        }
+        func snapshot() throws -> SessionWindow { try SessionWindow(context: "synthetic", window: window) }
+        func reset() {
+            old.selected = true
+            target.selected = false
+            title.value = "A"
+            pane.onRead = nil
+            pane.nodes = rows("旧")
+            pane.reads.removeAll()
+        }
+        func selectB() {
+            old.selected = false
+            target.selected = true
+            title.value = "B"
+        }
+        reset()
+        let id = try snapshot().entries[1].id
+        let prior = pane.nodes
+        // The header switches immediately but the old rows remain. Even the
+        // partially retained case must be rejected before reading old fields.
+        target.onSelect = { _ in selectB(); return true }
+        try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+        precondition(prior.allSatisfy { $0.reads.isEmpty })
+        reset()
+        target.onSelect = { _ in
+            selectB()
+            let stale = pane.nodes[1]
+            pane.nodes = rows("新")
+            pane.nodes[1].backing = stale.backing // new wrapper around the same row
+            return true
+        }
+        try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+        precondition(pane.nodes.allSatisfy { $0.reads.isEmpty })
+
+        // Different wrappers and row handles, same title and selection. The
+        // first pane read is still A, then the next snapshot publishes B.
+        reset()
+        var pendingReplacement = false
+        target.onSelect = { _ in
+            selectB()
+            pane.nodes = rows("旧")
+            pane.onRead = { pendingReplacement = true }
+            return true
+        }
+        try expect(.unverified) {
+            _ = try SessionWindow.read(id, snapshot: {
+                if pendingReplacement {
+                    pane.nodes = rows("新")
+                    pane.onRead = nil
+                    pendingReplacement = false
+                }
+                return try snapshot()
+            }, pause: {})
+        }
+        precondition(pane.reads == [true, true, true])
+
+        // Once opened by the user, a stable conversation with recycled rows
+        // and no AXSelected information should work without another press.
+        let presses = target.selections
+        target.selected = nil
+        old.selected = nil
+        let result = try SessionWindow.read(id, snapshot: snapshot, pause: {})
+        let messages = result["messages"] as! [[String: Any]]
+        precondition(messages.map { $0["text"] as! String } == ["新1", "新2"])
+        precondition(target.selections == presses)
+
+        // An initially opened conversation may be left and reopened by the
+        // user. Do not wait for its header to recur over an unverified pane.
+        var scans = 0
+        try expect(.unverified) {
+            _ = try SessionWindow.read(id, snapshot: {
+                scans += 1
+                title.value = scans == 2 ? "A" : "B"
+                return try snapshot()
+            }, pause: {})
+        }
+        precondition(scans == 2 && target.selections == presses)
+        title.value = "B"
+
+        // Selection becomes indeterminate or contradicts a still matching
+        // title during either scan. Neither case can release the transcript.
+        target.selected = true
+        pane.onRead = { target.selected = nil }
+        try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+        target.selected = true
+        pane.reads.removeAll()
+        pane.onRead = { if pane.reads.count == 2 { old.selected = true } }
+        try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+        precondition(target.selections == presses)
+        old.selected = false
+        pane.reads.removeAll()
+        pane.onRead = { if pane.reads.count == 2 { pane.nodes.append(message("乙", "", "未核实")) } }
+        try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+        pane.onRead = nil
+        target.onSelect = nil
+    }
+
     static func main() throws {
+        try delayedPane()
         let target = Node("AXStaticText", "session_item_测试对话")
         target.title = "测试对话\n最后一条预览"
         target.label = "私聊"
@@ -70,7 +186,8 @@ private enum Tests {
         ])
         let title = Node("AXStaticText", "", "旧会话")
         let header = Node("AXGroup", "big_title_line_h_view", "", [title])
-        let pane = Node("AXTable", "chat_message_list")
+        let previousMessage = message("不应读取", "2026-01-01 10:00", "非目标会话")
+        let pane = Node("AXTable", "chat_message_list", "", [previousMessage])
         let window = Node("AXWindow", "", "", [list, header, pane, editor])
         func snapshot() throws -> SessionWindow { try SessionWindow(context: "client/123", window: window) }
         let first = try snapshot()
@@ -90,19 +207,14 @@ private enum Tests {
         try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
         target.onSelect = { _ in true }
         try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
-        precondition(pane.reads.isEmpty && target.selections == 2)
-        target.onSelect = { container in
-            precondition(container === list)
-            target.selected = true
-            title.value = "测试对话"
-            return true
-        }
+        precondition(pane.reads == [true, true] && previousMessage.reads.isEmpty && target.selections == 2)
+        pane.reads.removeAll()
 
         let duplicate = message("甲", "10:01", "不能确认发言人")
         duplicate.nodes.append(Node("AXStaticText", "sender", "乙"))
         let quoted = message("乙", "下午 3:04:05", "多行\n正常内容", "incoming_message")
         quoted.nodes.append(Node("AXGroup", "quote_message", "", [duplicate]))
-        pane.nodes = [
+        let selectedRows = [
             message("甲", "10:10", "无日期"),
             Node("AXStaticText", "date_separator", "2024年2月29日"),
             message("甲", "09:11", "第一条", "outgoing_message"), duplicate, quoted,
@@ -118,6 +230,13 @@ private enum Tests {
             message("甲", "25:00", "错误时间"),
             Node("AXStaticText", "message_text", "甲 2026-08-01 16:30 不能从正文提取身份")
         ]
+        target.onSelect = { container in
+            precondition(container === list)
+            target.selected = true
+            title.value = "测试对话"
+            pane.nodes = selectedRows
+            return true
+        }
         let result = try SessionWindow.read(id, snapshot: snapshot, pause: {})
         guard let rows = result["messages"] as? [[String: Any]] else { fatalError("no output") }
         precondition(rows.count == 4 && result["skipped"] as? Int == 9)
@@ -130,7 +249,7 @@ private enum Tests {
         precondition(rows[2]["isSelf"] == nil && rows[1]["text"] as? String == "多行\n正常内容")
         precondition(rows[0]["timePrecision"] as? String == "minute" && rows[1]["timePrecision"] as? String == "second")
         precondition((rows[3]["timestamp"] as! Int) - (rows[2]["timestamp"] as! Int) == 101)
-        precondition(target.selections == 3 && pane.reads == [true])
+        precondition(target.selections == 3 && pane.reads == [true, true, true] && previousMessage.reads.isEmpty)
         pane.onRead = { title.value = "切换其他会话" }
         try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
         title.value = "测试对话"

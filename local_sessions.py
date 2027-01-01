@@ -14,7 +14,9 @@ import json
 import os
 from pathlib import Path
 import secrets
+import stat
 import threading
+from time import monotonic
 from typing import NamedTuple
 import unicodedata
 import zipfile
@@ -29,6 +31,9 @@ MAX_DEPTH = 6
 MAX_ENTRIES = 5000
 MAX_CANDIDATES = 512
 MAX_SESSIONS = 200
+MAX_REVIEWS = 8
+MAX_REVIEW_STAMPS = 2 * (MAX_ENTRIES + 1)
+REVIEW_TTL_SECONDS = 10 * 60
 _PREVIEW = 256 * 1024
 _SKIP = {
     '__macosx',
@@ -69,7 +74,12 @@ class _Stamp(NamedTuple):
 
 def _stamp(path):
     info = path.stat(follow_symlinks=False)
-    return _Stamp((info.st_dev, info.st_ino), info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    identity = info.st_dev, info.st_ino
+    # Saving alongside the source creates temporary directories. Track folder
+    # identity only. _same_source checks additions that affect importer choice.
+    if stat.S_ISDIR(info.st_mode):
+        return _Stamp(identity, 0, 0, 0)
+    return _Stamp(identity, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _local(path):
@@ -329,19 +339,28 @@ def _same_source(source, stamps):
     return True
 
 
+class _Review(NamedTuple):
+    source: dict
+    stamps: dict[Path, _Stamp]
+    expires: float
+
+
 class LocalSessions:
-    """One active scan per picker. A rescan or clear revokes old selections."""
+    """A scan owns the candidate list. Reviewed choices outlive that list briefly."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._epoch = 0
         self._items = {}
+        self._reviews = {}
         self.truncated = False
 
-    def clear(self):
+    def clear(self, *, reviews=False):
         with self._lock:
             self._epoch += 1
             self._items.clear()
+            if reviews:
+                self._reviews.clear()
             self.truncated = False
             return self._epoch
 
@@ -423,6 +442,28 @@ class LocalSessions:
             self._items, self.truncated = items, truncated
         return result
 
+    def _prune_reviews(self, now):
+        for key, review in list(self._reviews.items()):
+            if now >= review.expires:
+                del self._reviews[key]
+
+    def _review_key(self, source, stamps):
+        """Called under the picker lock. Reusing a key never extends its lifetime."""
+        now = monotonic()
+        self._prune_reviews(now)
+        for key, review in self._reviews.items():
+            if review.source is source:
+                return key
+        # Keep independent tabs usable, but bound retained state even for large
+        # multi-part exports. Reuse the scan's stamps without copying them.
+        total = len(stamps) + sum(len(review.stamps) for review in self._reviews.values())
+        while self._reviews and (len(self._reviews) >= MAX_REVIEWS or total > MAX_REVIEW_STAMPS):
+            oldest = self._reviews.pop(next(iter(self._reviews)))
+            total -= len(oldest.stamps)
+        key = secrets.token_urlsafe(24)
+        self._reviews[key] = _Review(source, stamps, now + REVIEW_TTL_SECONDS)
+        return key
+
     def resolve(self, id):
         with self._lock:
             entry = self._items.get(id) if isinstance(id, str) else None
@@ -430,8 +471,36 @@ class LocalSessions:
                 source, stamps = entry
                 try:
                     if _same_source(source, stamps):
-                        return dict(source)
+                        return dict(source, sourceReview=self._review_key(source, stamps))
                 except (OSError, ValueError, RuntimeError):
                     pass
                 del self._items[id]
         raise ValueError(_EXPIRED)
+
+    def bind_review(self, key, path):
+        """Admit a live picker choice once, then recheck that snapshot for the job's lifetime."""
+        with self._lock:
+            self._prune_reviews(monotonic())
+            review = self._reviews.get(key) if isinstance(key, str) else None
+            # Reject a different path before probing any caller-supplied file.
+            # _same_source rechecks locality and link safety for the saved paths.
+            if not review or not isinstance(path, (str, Path)) or str(path) != review.source['path']:
+                raise ValueError(_EXPIRED)
+
+        def verify():
+            try:
+                if _same_source(review.source, review.stamps):
+                    return
+            except (OSError, ValueError, RuntimeError):
+                pass
+            with self._lock:
+                if self._reviews.get(key) is review:
+                    del self._reviews[key]
+            raise ValueError(_EXPIRED)
+
+        verify()
+        return verify
+
+    def check_review(self, key, path):
+        """Check a picker choice without granting any further use after expiry."""
+        self.bind_review(key, path)
