@@ -60,6 +60,9 @@ class ExportReport:
         self.id = secrets.token_urlsafe(18)
         self.phase = 'archiving'
         self.message = '正在保存聊天档案'
+        # Internal only. A repeat window selection may link to a verified
+        # bookmark, but no fingerprint or history record goes into public().
+        self.source_fingerprint = self.bookmark = None
         self._people = ()
         self._stamp = self._path = self._selected = None
 

@@ -1,11 +1,9 @@
 """Local-only application server for the desktop web interface."""
 from __future__ import annotations
-import datetime,hashlib,json,mimetypes,os,pathlib,re,secrets,subprocess,sys,tempfile,threading,time,urllib.parse,webbrowser
-from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from socketserver import TCPServer
+import datetime,hashlib,json,os,pathlib,re,secrets,subprocess,sys,tempfile,threading,time,urllib.parse,webbrowser
 from contextlib import contextmanager
 from archive_text import export_text
-from core import ROOT,QCE,QCEError,bundle,Cancelled,safe_child,child_command
+from core import ROOT,QCE,QCEError,bundle,Cancelled
 from wechat_adapter import export_wechat,bundle_wechat,runtime_path
 from relationship import inspect_archive,prepare_analysis,analyze_prepared
 from relationship_report import write_report
@@ -20,14 +18,13 @@ from relationship_roles import public_roles
 import desktop_exporters
 import native_share
 import screenshot_import
-from platform_support import data_root,wechat_supported,require_wechat_support,open_folder,voice_available
+from platform_support import data_root,wechat_supported,require_wechat_support,voice_available
+from web_assets import read_web_assets
+from web_http import LocalHTTPServer as LocalHTTPServer  # Existing launchers import it from here.
+from web_http import make_server as make_http_server
 
 DEMO_SOURCE = ROOT / 'examples' / 'synthetic-chat' / 'messages.jsonl'
-WEB_ASSETS = ('style.css', 'app.js', 'analysis.js', 'screenshots.js', 'workspace.js',
-              'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css',
-              'flow.js', 'flow.css', 'roles.js', 'roles.css', 'intake.js', 'intake.css',
-              'evidence.js', 'evidence.css', 'history.js', 'history.css',
-              'qq-sessions.js', 'qq-sessions.css', 'sessions.js', 'sessions.css')
+WEB_ASSETS = read_web_assets(ROOT)
 ONBOARDING_FILE = 'onboarding.local.json'
 # Version the tour separately from app releases. No session or user data is persisted.
 ONBOARDING_MARKER = b'{"completedVersion":1}\n'
@@ -89,22 +86,28 @@ class Controller:
   self.qq_address=None
   self.evidence=None
   self.state={'busy':False,'operation':None,'status':'ready','stage':'准备好后，开始创建你的聊天档案。','progress':None,'messageCount':None,'voiceCount':None,'result':False,'summary':None,'connection':'未连接','wechatSupported':wechat_supported(),'wechatReady':wechat_supported() and (runtime_path()/'wechatauto').exists()}
-  self.state.update(desktop_exporters.status(),**native_share.share_status())
-  if sys.platform=='darwin':self.state['wechatReady']=desktop_exporters.status().get('wechatReady',False)
-  self.state.update(analysisArchive='',analysisResult=False,analysisReportUrl='',analysisSummary=None,
+  self.snapshot_revision=0
+  self.refresh_platform()
+  self.state.update(analysisArchive='',analysisResult=False,analysisReportUrl='',analysisHistoryId='',analysisSummary=None,
                     evidenceId='',evidenceAvailable=False)
   security=pathlib.Path.home()/'.qq-chat-exporter/security.json'
   if security.exists():
    try:self.token=json.loads(security.read_text(encoding='utf-8'))['accessToken']
    except Exception:pass
+ def refresh_platform(self):
+  status=desktop_exporters.status()
+  self.state.update(status,**native_share.share_status())
+  if sys.platform=='darwin':self.state['wechatReady']=status.get('wechatReady',False)
  def snapshot(self):
   with self.lock:
    if not self.state.get('localIO'):self.workspace.clients.expire()
    if self.analysis_preview is not None and time.monotonic()-self.analysis_preview['created']>900:
     self.analysis_preview=None
-   self.state.update(desktop_exporters.status(),**native_share.share_status())
-   if sys.platform=='darwin':self.state['wechatReady']=desktop_exporters.status().get('wechatReady',False)
-   return {**self.state,'reportFlow':self.flow.public() if self.flow else None,'logs':list(self.logs),
+   self.refresh_platform()
+   # Responses from a polling request and an explicit refresh may arrive out of order.
+   self.snapshot_revision+=1
+   return {**self.state,'snapshotRevision':self.snapshot_revision,
+           'reportFlow':self.flow.public() if self.flow else None,'logs':list(self.logs),
            'sessions':self.qq_public,'sessionsRevision':self.qq_revision}
  def set_qq_sessions(self,address,token,sessions,client):
   visible=public_qq_sessions(sessions)
@@ -135,6 +138,10 @@ class Controller:
    if operation=='connect':
     self.sessions=[];self.qq_public=[];self.qq_address=''
     self.state.update(connection='正在连接…',qqWarnings=[])
+   if operation in ('import','export'):
+    # The previous archive stays available for manual analysis and history.
+    # Only select_archive() may enable actions on the current task card.
+    self.state.update(result=False,summary=None)
    self.stop.clear();self.state.update(busy=True,operation=operation,status='running',stage='正在准备，请稍候。',progress=None)
    if operation not in ('connect','analyze','report'):self.state.update(messageCount=None,voiceCount=None)
   def run():
@@ -199,7 +206,7 @@ class Controller:
   self.state.update(analysisArchive=str(target),archiveRevision=secrets.token_urlsafe(12),result=True)
  def reset_report(self):
   self.analysis_last=self.evidence=None
-  self.state.update(analysisResult=False,analysisReportUrl='',analysisSummary=None,evidenceId='',evidenceAvailable=False)
+  self.state.update(analysisResult=False,analysisReportUrl='',analysisHistoryId='',analysisSummary=None,evidenceId='',evidenceAvailable=False)
  def read_evidence(self,p):
   with self.lock:
    if (self.state['busy'] or not self.state['evidenceAvailable'] or set(p)!={'id'}
@@ -414,8 +421,11 @@ class Controller:
   self.evidence=evidence if evidence is not None and evidence.available else None
   self.state.update(evidenceAvailable=self.evidence is not None,
                     evidenceId=secrets.token_urlsafe(20) if self.evidence is not None else '')
+  entry=None
   if not demo:
-   try:self.history.record(path.parent,report)
+   try:
+    entry=self.history.record(path.parent,report)
+    if flow:flow.bookmark=entry
    except Exception:self.log('报告已生成，但无法写入本机历史。可在报告文件夹中查看。')
   failed_ai=report.get('aiStatus',{}).get('state')=='failed'
   stage='AI 分析未完成，已生成本地统计报告。详情见报告与处理记录。' if failed_ai else '关系报告已生成。可查看互动节奏、情感线索与沟通建议。'
@@ -424,7 +434,7 @@ class Controller:
    stage='聊天档案和离线报告均已保存。'
    flow.update('complete',stage)
   self.state.update(status='complete',stage=stage,progress=100,analysisResult=True,
-                    analysisReportUrl='/analysis/report.html',analysisSummary={
+                    analysisReportUrl='/analysis/report.html',analysisHistoryId=entry['id'] if entry else '',analysisSummary={
                     'relationshipLabel':report['relationshipLabel'],'relationship':report.get('relationship'),
                     'selfRoleLabel':report.get('selfRoleLabel',''),'memberCount':report['stats'].get('memberCount'),
                     'replyCount':report['stats'].get('replyCount'),'mode':'local_fallback' if failed_ai else report['mode'],
@@ -516,196 +526,33 @@ class Controller:
    if self.state['operation']=='connect':self.state['connection']='已停止连接'
    self.stop.set();self.state.update(status='stopping',stage='正在结束当前阶段，请稍候。已完成的档案会保留。')
 
-class LocalHTTPServer(ThreadingHTTPServer):
- def server_close(self):
-  super().server_close()
-  controller=getattr(self,'controller',None)
-  if controller is not None:
-   controller.workspace.clients.clear()
-   controller.workspace.folders.clear()
-   controller.intake.close()
-   controller.screenshots.close()
- def server_bind(self):
-  # HTTPServer otherwise performs reverse DNS on 127.0.0.1 during startup.
-  # This local-only application never needs a network-resolved hostname.
-  TCPServer.server_bind(self)
-  self.server_name='localhost'
-  self.server_port=self.socket.getsockname()[1]
 
-def make_server(controller=None,port=0):
- controller=controller or Controller();auth=secrets.token_urlsafe(32)
- class Handler(BaseHTTPRequestHandler):
-  def log_message(self,*args):pass
-  def send(self,code,data,typ='application/json; charset=utf-8',cookie=False,archive=False):
-   if not isinstance(data,bytes):data=json.dumps(data,ensure_ascii=False).encode('utf-8')
-   self.send_response(code);self.send_header('Content-Type',typ);self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer');self.send_header('Content-Security-Policy',"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self'; frame-ancestors 'none'" if archive else "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; media-src 'self'; frame-ancestors 'none'")
-   if cookie:self.send_header('Set-Cookie','archive_session='+auth+'; HttpOnly; SameSite=Strict; Path=/')
-   self.end_headers();self.wfile.write(data)
-  def allowed_host(self):return self.headers.get('Host') in (f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}')
-  def authenticated(self):return secrets.compare_digest(self.headers.get('X-Archive-Token',''),auth)
-  def do_GET(self):
-   if not self.allowed_host():self.send(403,{'error':'非法访问地址'});return
-   path=urllib.parse.urlsplit(self.path).path
-   if path=='/':
-    template=(ROOT/'web/index.html').read_text(encoding='utf-8').replace('__ARCHIVE_TOKEN__',auth);self.send(200,template.encode(),'text/html; charset=utf-8',cookie=True)
-   elif path[1:] in WEB_ASSETS and path.startswith('/'):
-    f=ROOT/'web'/path[1:];self.send(200,f.read_bytes(),'text/css; charset=utf-8' if path.endswith('css') else 'text/javascript; charset=utf-8')
-   elif path=='/api/state' and self.authenticated():self.send(200,controller.snapshot())
-   elif path=='/api/pending' and self.authenticated():self.send(200,{'pending':controller.workspace.pending.info()})
-   elif path=='/api/history' and self.authenticated():
-    try:self.send(200,{'entries':controller.history.entries()})
-    except (ValueError,OSError):self.send(400,{'error':'无法读取本机历史，请检查应用数据目录。'})
-   elif path.startswith('/history/'):
-    cookie=self.headers.get('Cookie','')
-    if 'archive_session='+auth not in cookie.split('; '):
-     self.send(403,{'error':'报告不可用'});return
-    match=re.fullmatch(r'/history/([a-zA-Z0-9_-]{1,100})/report[.]html',path)
-    try:
-     if not match:raise ValueError('无效报告')
-     self.send(200,controller.history.read_html(match[1]),'text/html; charset=utf-8',archive=True)
-    except (ValueError,OSError):self.send(404,{'error':'这份报告已移除、移动或发生变化。'})
-   elif path=='/api/diagnostics' and self.authenticated():self.send(200,desktop_exporters.diagnostics())
-   elif path=='/api/config' and self.authenticated():self.send(200,{'macSessions':mac_sessions.available(),'relationshipRoles':public_roles(),'onboardingSeen':onboarding_seen(),'demoArchive':str(DEMO_SOURCE) if DEMO_SOURCE.is_file() else '', 'screenshotAvailable':screenshot_import.capability(),'output':str(data_root(ROOT)/'exports'),**desktop_exporters.status(),**native_share.share_status(),'wechatSupported':wechat_supported(),'voiceAvailable':voice_available(),'model':model_path(),'address':'http://127.0.0.1:40653','tokenDetected':bool(controller.token),'wechatReady':controller.state['wechatReady']})
-   elif path.startswith('/archive/') or path.startswith('/analysis/'):
-    cookie=self.headers.get('Cookie','')
-    analysis_route=path.startswith('/analysis/')
-    root=controller.analysis_last if analysis_route else controller.last
-    if ('archive_session='+auth) not in cookie or root is None:self.send(403,{'error':'档案或报告不可用'});return
-    try:
-     prefix='/analysis/' if analysis_route else '/archive/'
-     f=safe_child(root,urllib.parse.unquote(path[len(prefix):]))
-     if not f.is_file():raise ValueError('文件不存在')
-     self.send(200,f.read_bytes(),mimetypes.guess_type(f.name)[0] or 'application/octet-stream',archive=True)
-    except (ValueError,OSError):self.send(404,{'error':'文件不存在'})
-   else:self.send(404,{'error':'未找到请求'})
-  def reject_post(self):
-   # HTTP/1.0 closes the socket after replying. On Windows unread inbound
-   # bytes can cause a reset that hides a 403 from the caller. Return the
-   # rejection first, then discard only a bounded, short body without parsing.
-   self.send(403,{'error':'请求验证失败'})
-   try:
-    length=int(self.headers.get('Content-Length',0))
-    if 0<length<=65536:
-     self.connection.settimeout(.25)
-     self.rfile.read(length)
-   except (ValueError,OSError):pass
-  def do_POST(self):
-   origin=self.headers.get('Origin');expected=f'http://{self.headers.get("Host")}'
-   if not self.allowed_host() or not self.authenticated() or (origin and origin!=expected):self.reject_post();return
-   try:
-    length=int(self.headers.get('Content-Length',0))
-    route=urllib.parse.urlsplit(self.path).path
-    if route=='/api/intake/upload':
-     # A bad filename or content type can also reject a small POST before
-     # receive() reads its body. Keep large uploads on the streaming path.
-     import io
-     self.connection.settimeout(45)
-     incoming=io.BytesIO(self.rfile.read(length)) if 0<length<=65536 else self.rfile
-     if self.headers.get('Content-Type','').split(';')[0]!='application/octet-stream':
-      raise ValueError('拖入的文件格式不正确')
-     name=urllib.parse.unquote(self.headers.get('X-File-Name',''),errors='strict')
-     with controller.local_io('intake'):
-      result=controller.intake.receive(incoming,length,name)
-     self.send(200,result);return
-    limit=12*1024*1024 if route=='/api/screenshots/upload' else 2*1024*1024 if route=='/api/screenshots/export' else 65536
-    if not 0<length<=limit or self.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError('请求格式不正确')
-    p=json.loads(self.rfile.read(length));path=urllib.parse.urlsplit(self.path).path
-    if not isinstance(p,dict):raise ValueError('请求格式不正确')
-    if path.startswith(('/api/sessions/','/api/pending/')):
-     self.send(200,controller.workspace.handle(controller,path[5:],p));return
-    if path=='/api/intake/inspect':
-     if set(p)!={'path'} or not isinstance(p['path'],str) or not p['path'].strip():
-      raise ValueError('请选择聊天文件或文件夹')
-     with controller.local_io('intake'):info=controller.intake.inspect(p['path'])
-     self.send(200,info);return
-    if path=='/api/analysis/evidence':
-     self.send(200,controller.read_evidence(p));return
-    if path.startswith('/api/history/'):
-     if path=='/api/history/compare' and set(p) in ({'id'},{'id','otherId'}):
-      self.send(200,controller.history.compare(p['id'],p.get('otherId')));return
-     if path=='/api/history/forget' and set(p)=={'id'}:controller.history.forget(p['id'])
-     elif path=='/api/history/alias' and set(p)=={'id','alias'}:controller.history.rename(p['id'],p['alias'])
-     elif path=='/api/history/clear' and not p:controller.history.clear()
-     else:raise ValueError('无效的报告历史操作')
-     self.send(200,{'entries':controller.history.entries()});return
-    if path=='/api/screenshots/capture':
-     if set(p)!={'generation'} or not screenshot_import.capability():
-      raise ValueError('请使用包含截图识别的 Mac 桌面包，或选择已有截图。')
-     from mac_capture import capture_region
-     with controller.local_io('capture'):
-      result=controller.screenshots.capture(p,capture_region,controller.stop)
-     self.send(200,result);return
-    if path.startswith('/api/screenshots/'):
-     flow=ExportReport.from_payload(p.pop('reportFlow',None),'screenshots') if path.endswith('/export') else None
-     with controller.lock:
-      if controller.state['busy']:raise ValueError('请等待当前任务完成后再操作截图')
-      controller.stop.clear()
-      controller.state.update(busy=True,operation='screenshots',status='running',stage='正在本机处理截图',progress=None)
-     try:
-      if path=='/api/screenshots/reset':result=controller.screenshots.reset()
-      elif path=='/api/screenshots/upload':result=controller.screenshots.upload(p)
-      elif path=='/api/screenshots/export':
-       target,summary=controller.screenshots.export(p)
-       with controller.lock:
-        controller.flow=flow
-        controller.select_archive(target)
-        controller.state.update(summary=summary,messageCount=summary['messageCount'],voiceCount=0,progress=100)
-       result={'path':str(target),'summary':summary}
-      else:raise ValueError('未知截图操作')
-      with controller.lock:controller.state.update(status='complete' if path.endswith('/export') else 'ready',stage='截图档案已保存。仅包含已核对的截图内容。' if path.endswith('/export') else '截图识别完成，请在截图页面核对。')
-      if flow:flow.run(controller,target,summary)
-     except Exception:
-      with controller.lock:controller.state.update(status='error',stage='截图处理未完成，请查看截图页面提示。')
-      raise
-     finally:
-      with controller.lock:controller.state['busy']=False
-     self.send(200,result);return
-    elif path=='/api/onboarding/finish':
-     if p:raise ValueError('完成引导只需提交空对象')
-     try:finish_onboarding()
-     except OSError:
-      self.send(500,{'error':'未能保存引导状态，请检查应用数据目录的写入权限和可用空间。'});return
-    elif path=='/api/connect':controller.connect(p)
-    elif path=='/api/wechat/participants':self.send(200,controller.wechat_participants(p));return
-    elif path=='/api/archive/save-text':self.send(200,controller.save_text(p));return
-    elif path=='/api/start':controller.start(p)
-    elif path=='/api/report-flow/resume':controller.resume_report(p)
-    elif path=='/api/analysis/inspect':self.send(200,controller.inspect_analysis(p));return
-    elif path=='/api/analysis/prepare':self.send(200,controller.prepare_analysis(p));return
-    elif path=='/api/analysis/start':controller.start_analysis(p)
-    elif path=='/api/stop':controller.cancel()
-    elif path=='/api/install':controller.install()
-    elif path=='/api/component':controller.component_action(p.get('action'),p)
-    elif path=='/api/qce-ui':
-     client=QCE(p.get('address') or 'http://127.0.0.1:40653')
-     token=p.get('token') or desktop_exporters.refresh_qce_token() or controller.token
-     webbrowser.open(client.base+'/qce/auth'+('?token='+urllib.parse.quote(token,safe='') if token else ''))
-    elif path=='/api/setup':desktop_exporters.open_setup(p.get('action'))
-    elif path=='/api/wechat-share':
-     self.send(200,{'message':native_share.enable_share()});return
-    elif path=='/api/wechat-cancel':desktop_exporters.cancel_wechat()
-    elif path=='/api/browse':
-     kind=p.get('kind');category=p.get('category','messages')
-     if kind not in ('folder','file') or category not in ('messages','zip','model','output','db'):raise ValueError('选择器类型不正确')
-     result=subprocess.run(child_command('filepicker',kind,category),capture_output=True,text=True,encoding='utf-8',env={**os.environ,'PYTHONIOENCODING':'utf-8'},creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),timeout=300)
-     if result.returncode:raise ValueError('文件选择器未能打开，请在输入框中填写路径')
-     self.send(200,{'path':json.loads(result.stdout)});return
-    elif path=='/api/analysis/open-folder':
-     if controller.analysis_last is None:raise ValueError('请先生成关系报告')
-     open_folder(controller.analysis_last)
-    elif path=='/api/open-folder':
-     if controller.last is None:raise ValueError('还没有完成的档案')
-     open_folder(controller.last)
-    elif path=='/api/shutdown':
-     controller.stop.set()
-     def close():
-      while controller.snapshot()['busy']:time.sleep(.2)
-      self.server.shutdown()
-     threading.Thread(target=close,daemon=True).start()
-    else:self.send(404,{'error':'未找到请求'});return
-    self.send(200,{'ok':True})
-   except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,Cancelled) as e:self.send(400,{'error':str(e)})
- server=LocalHTTPServer(('127.0.0.1',port),Handler);server.daemon_threads=True;server.controller=controller;server.auth=auth;return server
+def _desktop_config(controller):
+    return {
+        'macSessions': mac_sessions.available(),
+        'relationshipRoles': public_roles(),
+        'onboardingSeen': onboarding_seen(),
+        'demoArchive': str(DEMO_SOURCE) if DEMO_SOURCE.is_file() else '',
+        'screenshotAvailable': screenshot_import.capability(),
+        'output': str(data_root(ROOT) / 'exports'),
+        **desktop_exporters.status(),
+        **native_share.share_status(),
+        'wechatSupported': wechat_supported(),
+        'voiceAvailable': voice_available(),
+        'model': model_path(),
+        'address': 'http://127.0.0.1:40653',
+        'tokenDetected': bool(controller.token),
+        'wechatReady': controller.state['wechatReady'],
+    }
+
+
+def make_server(controller=None, port=0):
+    return make_http_server(
+        controller or Controller(), port, web_dir=ROOT / 'web', assets=WEB_ASSETS,
+        config=_desktop_config, diagnostics=lambda: desktop_exporters.diagnostics(),
+        finish_onboarding=lambda: finish_onboarding(),
+    )
+
 
 def browser_candidates():
  # Prefer a known installed browser instead of relying solely on URL association.

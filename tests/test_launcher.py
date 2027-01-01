@@ -19,6 +19,14 @@ from test_core import test_directory
 
 
 class LauncherTests(unittest.TestCase):
+    def setUp(self):
+        # Keep launcher logs and ready files separate from both developer
+        # settings and an outer test runner's data directory.
+        self.data = pathlib.Path(self.enterContext(test_directory()))
+        self.enterContext(patch.dict(os.environ, {'CHATARCHIVE_DATA_DIR': str(self.data),
+                                                 'HOME': str(self.data), 'USERPROFILE': str(self.data)}))
+        os.environ.pop('CHATARCHIVE_LAUNCH_READY', None)
+
     def test_hidden_output_has_a_log_and_missing_files_are_reported(self):
         log=io.StringIO();stream=app.StartupStream(None,log)
         stream.write('visible in log\n');stream.flush()
@@ -29,7 +37,7 @@ class LauncherTests(unittest.TestCase):
             with patch.object(sys, 'stderr', io.StringIO()) as diagnostic:
                 self.assertEqual(app.main(), 1)
                 self.assertIn('Missing web/index.html', diagnostic.getvalue())
-            text=(pathlib.Path(root)/'logs/startup.log').read_text(encoding='utf-8')
+            text=(self.data/'logs/startup.log').read_text(encoding='utf-8')
             self.assertIn('Missing web/index.html',text)
             self.assertIn('Extract the entire ZIP',text)
 
@@ -127,8 +135,8 @@ class LauncherTests(unittest.TestCase):
             with urllib.request.urlopen(url,timeout=3) as response:
                 page=response.read().decode('utf-8')
             self.assertIn('关系分析',page)
-            self.assertTrue((root/'打开界面.html').is_file())
-            self.assertEqual((root/'logs/current-url.txt').read_text(encoding='utf-8').strip(),url)
+            self.assertTrue((self.data/'打开界面.html').is_file())
+            self.assertEqual((self.data/'logs/current-url.txt').read_text(encoding='utf-8').strip(),url)
             token=re.search(r'name="archive-token" content="([^"]+)"',page).group(1)
             request=urllib.request.Request(url+'api/shutdown',data=b'{}',headers={'Content-Type':'application/json','X-Archive-Token':token})
             with urllib.request.urlopen(request,timeout=3) as response:self.assertTrue(json.load(response)['ok'])

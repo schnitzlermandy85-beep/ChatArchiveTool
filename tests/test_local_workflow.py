@@ -40,7 +40,7 @@ class LocalWorkflowTests(unittest.TestCase):
             send.assert_not_called()
 
     def test_bundled_demo_writes_only_to_user_data_and_opens_its_report_directory(self):
-        with test_directory() as root, patch('web_app.open_folder') as opened:
+        with test_directory() as root, patch('web_actions.open_folder') as opened:
             demo = Path(root) / 'bundle' / 'messages.jsonl'
             demo.parent.mkdir()
             demo.write_bytes(web_app.DEMO_SOURCE.read_bytes())

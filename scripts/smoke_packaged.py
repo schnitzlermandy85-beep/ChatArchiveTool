@@ -13,6 +13,23 @@ import tempfile
 import time
 import urllib.request
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from web_assets import parse_web_assets, read_web_assets
+
+
+def check_packaged_assets(url, page):
+    token = re.search(r'name="archive-token" content="([A-Za-z0-9_-]+)"', page)
+    expected_page = (ROOT / 'web/index.html').read_text(encoding='utf-8')
+    assert token and page.replace(token[1], '__ARCHIVE_TOKEN__') == expected_page, 'Packaged entry page mismatch'
+    assets = parse_web_assets(page)
+    assert assets == read_web_assets(ROOT), 'Packaged web/index.html uses a different asset list'
+    for name in assets:
+        with urllib.request.urlopen(url + name, timeout=5) as response:
+            data = response.read()
+            expected = (ROOT / 'web' / name).read_bytes()
+            assert response.status == 200 and data and data == expected, f'Packaged asset mismatch for web/{name}'
+
 
 def main():
     executable = str(Path(sys.argv[1]).resolve())
@@ -61,14 +78,7 @@ def main():
             assert config['onboardingSeen'] is False
             assert 'id="onboarding"' in page and 'id="tour-demo"' in page
             assert api('onboarding/finish', {})['ok'] and api('config')['onboardingSeen']
-            for script in ('app.js', 'workspace.js', 'analysis.js', 'screenshots.js', 'style.css',
-                           'onboarding.js', 'onboarding.css', 'export.js', 'export.css', 'import.js', 'import.css',
-                         'flow.js', 'flow.css', 'roles.js', 'roles.css',
-                         'sessions.js', 'sessions.css', 'qq-sessions.js', 'qq-sessions.css',
-                         'intake.js', 'intake.css', 'evidence.js', 'evidence.css',
-                         'history.js', 'history.css'):
-                with urllib.request.urlopen(url + script, timeout=5) as response:
-                    assert response.status == 200 and len(response.read()) > 100
+            check_packaged_assets(url, page)
             assert config['output'] == str(root / 'data/exports')
             assert config['appVersion'] == (Path(__file__).resolve().parents[1] / 'VERSION').read_text().strip()
             if sys.platform == 'darwin':
@@ -235,6 +245,8 @@ def main():
             entries = api('history')['entries']
             group_id = next(item['id'] for item in entries if item['label'] == '群聊')
             private_id = next(item['id'] for item in entries if '教师' in item['label'])
+            assert state['analysisHistoryId'] == group_id
+            assert api('state')['snapshotRevision'] > state['snapshotRevision']
             assert any(e.get('alias')=='回顾' for e in api('history/alias', {'id':group_id,'alias':'回顾'})['entries'])
             compared = api('history/compare', {'id':group_id,'otherId':private_id})
             assert len(compared['series']) == 2 and compared['series'][0]['monthly'][0]['messageCount'] == 2
