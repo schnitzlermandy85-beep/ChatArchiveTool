@@ -31,6 +31,9 @@ RELEASE_FILES = (
 
 
 def main():
+    sys.path.insert(0, str(ROOT))
+    from scripts.runtime_assets import VENDOR_LICENSES, runtime_files
+
     parser = argparse.ArgumentParser()
     parser.add_argument('--version', default='dev')
     parser.add_argument('--skip-native-launcher-check', action='store_true',
@@ -50,6 +53,7 @@ def main():
         target = None
     if target is None:
         parser.error('Build on Windows x64 or macOS arm64/x86_64')
+    runtime_files(ROOT)  # Fail before compiling any native helpers.
     if sys.platform == 'darwin':
         from build_screenshot_ocr import build as build_ocr
         build_ocr()
@@ -79,7 +83,10 @@ def main():
         destination = stage / filename
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / filename, destination)
-    shutil.copytree(ROOT / 'vendor/licenses', stage / 'licenses')
+    for filename in VENDOR_LICENSES:
+        destination = stage / Path(filename).relative_to('vendor')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / filename, destination)
     # Preserve runtime notices alongside the application's vendored licenses.
     for package in ('pyinstaller', 'packaging', 'certifi', 'Pillow', 'zstandard'):
         metadata = distribution(package)
@@ -106,9 +113,12 @@ def main():
         subprocess.run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(stage), str(archive)], check=True)
     else:
         shutil.make_archive(str(archive.with_suffix('')), 'zip', stage.parent, stage.name)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    with archive.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     # macOS shasum treats a Windows carriage return as part of the file name.
     archive.with_suffix('.zip.sha256').write_bytes(f'{digest}  {archive.name}\n'.encode('utf-8'))
+    from scripts.verify_release import verify_archive
+    verify_archive(archive)
     print(f'Release package: {archive}')
 
 

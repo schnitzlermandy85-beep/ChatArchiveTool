@@ -1,14 +1,51 @@
 """Keep public desktop assets portable and useful when the source tree is absent."""
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import posixpath
 import re
+import tempfile
 import unittest
 from urllib.parse import unquote, urlsplit
 
 from scripts.build_release import RELEASE_FILES, ROOT
+from scripts.runtime_assets import runtime_files, VENDOR_LICENSES
 
 
 class ReleaseFilesTests(unittest.TestCase):
+    def test_bundled_example_identifies_synthetic_data_and_excludes_private_fields(self):
+        from relationship_report import DEMO_NOTICE
+        from scripts.sample_report import OUTPUT, render_example
+
+        # SVG decimal rounding may differ between CPU architectures. Check
+        # content here and leave byte-level regeneration to sample_report.py.
+        for page in (render_example(), OUTPUT.read_text(encoding='utf-8')):
+            self.assertIn(DEMO_NOTICE, page)
+            self.assertIn('1,724', page)
+            for private in ('demo-other', '合成参与者乙', 'evidenceIds', str(ROOT), '127.0.0.1:'):
+                self.assertNotIn(private, page)
+
+    def test_desktop_data_contains_no_local_caches_or_retired_mac_readers(self):
+        names = runtime_files(ROOT)
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(set(VENDOR_LICENSES) <= set(names))
+        self.assertIn('web/index.html', names)
+        self.assertIn('web/report.css', names)
+        self.assertIn('vendor/wechat_export/exporter_core.py', names)
+        for name in names:
+            self.assertNotRegex(name, r'__pycache__|\.pyc$|\.local\.|vendor/wechat_(live|mac)/')
+
+    def test_ignored_files_do_not_enter_a_build_and_missing_assets_fail_early(self):
+        expected = runtime_files(ROOT)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for name in (*expected, 'vendor/licenses/extra.txt', 'vendor/__pycache__/local.pyc',
+                     'web/local-history.local.json', 'web/test.css'):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((ROOT / name).read_bytes() if name == 'web/index.html' else b'sample')
+        self.assertEqual(runtime_files(root), expected)
+        (root / 'web/report.css').unlink()
+        with self.assertRaisesRegex(ValueError, r'web/report\.css'):
+            runtime_files(root)
+
     def test_version_matches_user_facing_documents(self):
         version = (ROOT / 'VERSION').read_text(encoding='ascii').strip()
         self.assertRegex(version, r'^v\d+\.\d+\.\d+$')

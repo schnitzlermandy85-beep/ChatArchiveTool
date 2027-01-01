@@ -3,12 +3,13 @@ import sys
 from pathlib import Path
 
 root = Path(SPECPATH)
+sys.path.insert(0, str(root))
+from scripts.runtime_assets import runtime_files
+
 mac_binaries = [(str(root / 'build/screenshot-ocr/screenshot-ocr'), '.')] if sys.platform == 'darwin' else []
 if sys.platform == 'darwin':
     mac_binaries.append((str(root / 'build/mac-sessions/mac-sessions'), '.'))
-datas = [(str(root / name), name) for name in ('web', 'vendor')]
-datas += [(str(root / name), '.') for name in ('viewer.html', 'THIRD_PARTY_NOTICES.md', 'VERSION')]
-datas += [(str(root / 'examples/synthetic-chat/messages.jsonl'), 'examples/synthetic-chat')]
+datas = [(str(root / name), str(Path(name).parent)) for name in runtime_files(root)]
 a = Analysis(
     ['app.py'],
     pathex=[str(root / 'vendor/wechat_export')],
