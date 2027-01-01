@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 from relationship import IdentityRequired, analyze_prepared, inspect_archive, prepare_analysis
 from mac_sessions import Selection, _parse
-from relationship_report import write_report
+from relationship_report import _duration, _excerpt_range, write_report
 from report_public import public_report
 from test_core import test_directory as archive_directory
 
@@ -82,6 +82,33 @@ class VisibleScopeTests(unittest.TestCase):
         job = prepare_analysis(self.source, "friend", {"mode": "local"})
         self.assertEqual(job["preview"]["coverage"]["sentMessageCount"], 0)
         self.assert_export(analyze_prepared(job, log=lambda _: None))
+
+    def test_one_day_excerpt_uses_verified_counts_and_a_precise_range(self):
+        self.rows = self.rows[:2]
+        self.manifest["messageCount"] = 2
+        self.save()
+        job = prepare_analysis(self.source, "friend", {"mode": "local"})
+        report = analyze_prepared(job, log=lambda _: None)
+        html = Path(write_report(report, self.root / "pair")).read_text(encoding="utf-8")
+        self.assertIn("2026-01-31　23:59（UTC+08:00）", html)
+        self.assertNotIn("23:59:55", html)
+        self.assertIn("图 1　选段中的发言顺序", html)
+        self.assertIn("图 2　双方文字中的情感线索", html)
+        self.assertNotIn('class="calendar-year"', html)
+        self.assertIn("换人次数", html)
+        self.assertNotIn("回复样本数", html)
+        self.assertLess(html.index('id="table-1"'), html.index('id="figure-1"'))
+        self.assertNotIn("PRIVATE_", html)
+        self.assertIn("无法据此判断谁更主动", html)
+
+    def test_excerpt_precision_does_not_round_or_invent_times(self):
+        self.assertEqual(_duration(.5), "0.5 秒")
+        self.assertEqual(_duration(0, minute_precision=True), "同一分钟")
+        values = {"start": "2026-01-31T10:05:05+08:00", "end": "2026-01-31T10:06:58+08:00"}
+        self.assertIn("10:05:05 至 10:06:58", _excerpt_range(values, "秒", "2026-01-31"))
+        self.assertIn("10:05 至 10:06", _excerpt_range(values, "分钟", "2026-01-31"))
+        for invalid in (None, "2026-01-31", "2026-01-31T01:30+00:00", "2026-01-31T09:00+08:00"):
+            self.assertEqual(_excerpt_range(dict(values, end=invalid), "秒", "2026-01-31"), "2026-01-31")
 
     def test_confirmed_qq_zip_and_online_preview_declare_restricted_coverage(self):
         self.manifest["platform"] = "QQ"

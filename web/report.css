@@ -109,6 +109,38 @@ sup a { text-decoration:none }
 .figure summary:hover { text-decoration:underline }
 .figcaption { font:14px/1.65 var(--serif); margin-top:9px; text-align:justify }
 .figcaption strong { font-family:var(--sans) }
+.excerpt-pair { align-items:center; margin:20px 0 28px }
+.excerpt-pair .radial-figure svg { max-width:340px; margin:auto }
+.excerpt-chart { font:14px/1.55 var(--sans); font-variant-numeric:tabular-nums; border-block:1px solid var(--line) }
+.excerpt-row {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) 6em minmax(0,1fr);
+  align-items:center;
+  gap:7px;
+  padding:12px 0;
+  text-align:center;
+}
+.excerpt-header { color:var(--quiet); border-bottom:1px solid var(--line); padding:9px 0 }
+.excerpt-left { color:#234f70 }
+.excerpt-right { color:#177771 }
+.excerpt-side { display:flex; align-items:center; gap:6px }
+.excerpt-side.excerpt-right { flex-direction:row-reverse }
+.excerpt-value { flex:0 0 var(--excerpt-digits); font-weight:650 }
+.excerpt-track { flex:1; background:#eaf0f3 }
+.excerpt-track i { display:block; height:13px; background:currentColor }
+.excerpt-left .excerpt-track i { margin-left:auto }
+@media screen and (max-width:420px) {
+  .excerpt-chart { font-size:12px }
+  .excerpt-row { grid-template-columns:minmax(0,1fr) 5.5em minmax(0,1fr); gap:4px }
+  .excerpt-side { gap:3px }
+}
+@media print {
+  .excerpt-pair { margin:3mm 0 }
+  .excerpt-chart { font-size:8.5pt }
+  .excerpt-row { padding:2mm 0 }
+  .excerpt-track i { height:2.8mm }
+  .excerpt-pair .radial-figure svg { max-width:55mm }
+}
 .axis-label { fill:var(--quiet); font:12px var(--sans) }
 .grid-line { stroke:var(--line); stroke-width:.7 }
 .hour-values {

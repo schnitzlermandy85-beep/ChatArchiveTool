@@ -14,6 +14,7 @@ from typing import Any
 from analysis_input import archive_limitations
 from relationship_roles import RELATIONSHIPS as RELATIONSHIP_LABELS, ROLE_PROFILES, selected_self_role
 from report_figures import circadian_chart, sentiment_chart
+from report_excerpt import excerpt_figure
 from report_method import method_dialog, method_figure
 from report_monthly import monthly_figure
 from report_public import public_report
@@ -58,7 +59,8 @@ def _duration(value: Any, *, minute_precision: bool = False) -> str:
     if minute_precision:
         return "同一分钟" if seconds == 0 else f"约 {seconds / 60:g} 分钟"
     if seconds < 60:
-        return f"{seconds:.0f} 秒"
+        # The median of two whole-second gaps can fall between seconds.
+        return f"{seconds:g} 秒"
     if seconds < 3600:
         return f"{seconds / 60:.1f} 分钟"
     return f"{seconds / 3600:.1f} 小时"
@@ -243,12 +245,29 @@ def _coverage_description(data: dict, stats: dict, ai_success: bool, failed: boo
     return f"有效文字消息共 {_number(eligible)} 条。当前报告未调用 AI。本地行为统计覆盖{scope}。"
 
 
+def _excerpt_range(values: dict, precision: str, day: str) -> str:
+    """Use existing, verified endpoints, at most as precise as the capture."""
+    try:
+        start, end = (dt.datetime.fromisoformat(values[key]) for key in ("start", "end"))
+        offset = dt.timedelta(hours=8)
+        if start > end or any(t.utcoffset() != offset or t.date().isoformat() != day for t in (start, end)):
+            return day
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return day
+    pattern = "%H:%M:%S" if precision == "秒" else "%H:%M"
+    first, last = start.strftime(pattern), end.strftime(pattern)
+    times = first if first == last else f"{first} 至 {last}"
+    return f"{day}　{times}（UTC+08:00）"
+
+
 def _peak_description(stats: dict) -> str:
     hours = stats.get("hourCounts") or []
     if len(hours) != 24 or not any(hours):
         return ""
     maximum = max(_n(value) for value in hours)
     indices = [hour for hour, value in enumerate(hours) if _n(value) == maximum]
+    if len(indices) == 1 and maximum == _n(stats.get("messageCount")):
+        return f"所有记录均落在 {indices[0]:02d} 时这一小时段。"
     if len(indices) > 3:
         return f"有 {len(indices)} 个小时段并列最多，各有 {_number(maximum)} 条记录。"
     times = "、".join(f"{index:02d} 时" for index in indices)
@@ -268,8 +287,19 @@ def _sentiment_description(sentiment: dict, stats: dict) -> str:
             + (f'<p class="method-detail">{method}。</p>' if method else ""))
 
 
-def _figures(stats: dict, sentiment: dict, people: list) -> str:
+def _figures(stats: dict, sentiment: dict, people: list, *, visible: bool = False) -> str:
     """Legacy reports have three individual figures. New ones add paired panels."""
+    # A one-day window has just one populated cell on a year calendar.
+    # Reuse verified counts without publishing additional message times.
+    excerpt = excerpt_figure(stats, people) if visible else ""
+    if excerpt and _n(sentiment.get("total")) == _n(stats.get("textMessageCount")):
+        return "".join([
+            '<div class="wide figure-row excerpt-pair">', excerpt,
+            '<figure class="figure" id="figure-2">', sentiment_chart(sentiment, people),
+            '<figcaption class="figcaption"><strong>图 2　双方文字中的情感线索。</strong>'
+            '内圈分发送者，外圈分规则类别。扇区弧长表示有效文字条数，不能推断真实感受。</figcaption>',
+            '</figure></div>',
+        ])
     parts = [
         '<figure class="figure wide calendars" id="figure-1">', _heatmaps(stats),
         '<figcaption class="figcaption"><strong>图 1　每日消息量。</strong>一格代表一天，颜色越深表示条数越多。'
@@ -338,6 +368,10 @@ def _render(data: dict) -> str:
     coverage_description = _coverage_description(data, stats, ai_success, failed)
     visible = quality.get("historyCompleteness") == "visible_messages_only"
     precision = "秒" if quality.get("timestampPrecision") == "second" else "分钟"
+    if start and start == end:
+        range_label = start.isoformat()
+        if visible:
+            range_label = _excerpt_range(date_range, precision, range_label)
     framework = data.get("frameworkProfile") or {}
     dimension_names = {item["id"]: item["name"] for item in framework.get("dimensionDefinitions", [])}
     theory_names = {item["id"]: item["name"] for item in ([framework["primaryTheory"]] + framework.get("auxiliaryTheories", []))} if framework.get("primaryTheory") else {}
@@ -414,12 +448,17 @@ def _render(data: dict) -> str:
     if sentiment:
         parts.append(_sentiment_description(sentiment, stats))
     parts.append('</section></div>')
-    parts.append(_figures(stats, sentiment, people))
+    compact = visible and bool(start) and start == end and stats.get("activeDays") == 1
+    figures = _figures(stats, sentiment, people, visible=compact)
+    if not compact:
+        parts.append(figures)
+    table_title = '双人选段中的相邻发言' if visible else '双方发起与回应行为统计'
+    first, changes = ('段首条数', '换人次数') if visible else ('会话开启数', '回复样本数')
     parts.append('<figure class="table-block wide" id="table-1">'
-                 '<figcaption class="figcaption" id="table-title"><strong>表 1　双方发起与回应行为统计</strong></figcaption>'
+                 f'<figcaption class="figcaption" id="table-title"><strong>表 1　{table_title}</strong></figcaption>'
                  '<div class="table-scroll" role="region" tabindex="0" aria-labelledby="table-title">'
                  '<table><thead><tr><th scope="col">人物</th><th scope="col">消息条数</th>'
-                 '<th scope="col">会话开启数</th><th scope="col">回复样本数</th>'
+                 f'<th scope="col">{first}</th><th scope="col">{changes}</th>'
                  '<th scope="col">间隔中位数</th><th scope="col">第 90 百分位</th></tr></thead><tbody>')
     minute_precision = quality.get("timestampPrecision") == "minute"
     for participant_id, name in aliases.items():
@@ -429,8 +468,13 @@ def _render(data: dict) -> str:
                      f'<td>{_number(initiated)}</td><td>{_number(response.get("count"))}</td>'
                      f'<td>{_e(_duration(response.get("medianSeconds"), minute_precision=minute_precision))}</td>'
                      f'<td>{_e(_duration(response.get("p90Seconds"), minute_precision=minute_precision))}</td></tr>')
-    parts.append('</tbody></table></div><p class="table-note">注　会话开启者为该段首条消息的发送者。'
-                 '回复间隔取同一段内发送者切换时的相邻消息时间差，按回复方归类。“—”表示无样本。</p></figure>')
+    note = ('段首为选段中每个会话段的第一条消息。换人次数和间隔按段内相邻消息的后一位发送者统计。'
+            '间隔受可见范围和时间精度影响，不能据此认定回复关系或实际用时。' if visible else
+            '会话开启者为该段首条消息的发送者。回复间隔取同一段内发送者切换时的相邻消息时间差，按回复方归类。')
+    parts.append(f'</tbody></table></div><p class="table-note">注　{note}“—”表示无样本。</p></figure>')
+    if compact:
+        # Keep the short counts table with the methods and both plots together.
+        parts.append(figures)
     parts.append('<div class="paper-body"><section class="section" id="findings"><h2>3　关系互动模式</h2>')
     findings = [item for item in data.get("findings", []) if isinstance(item, dict)]
     if not findings:

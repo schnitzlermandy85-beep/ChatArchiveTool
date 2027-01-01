@@ -40,9 +40,31 @@ _BOUNDARIES = _cue("边界与暂缓词句", r"不方便|不想|暂时不|需要�
                    "暂缓的是哪件事？", "表达可能只针对当时的日程。", "确认哪些事情需要先暂停。")
 _REPAIR = _cue("道歉与澄清词句", r"抱歉|对不起|我说重了|误会|重新说|冷静一下",
                "之后是否澄清了原意？", "致歉也可能只是礼貌用语。", "回顾双方希望怎样澄清误会。")
-_CONSENT = _cue("意愿与拒绝", r"你愿意|不愿意|可以牵手|不方便见|不想见|不合适|让我不舒服|别再约|不勉强|没准备好|拒绝|尊重你的选择|不想继续",
-                "这段话针对哪一次邀请或接触？", "对一件事的回应不能代替对其他事的选择。",
-                "遇到拒绝或犹豫时先停下，尊重对方当下的选择和之后改变想法的权利。")
+
+# A refusal or discomfort alone may concern a purchase, the weather or a
+# shift. Look for the object of the wording in the same unquoted clause.
+_CONSENT_END = r"[了吧啊呢吗呀]?(?=$|[\s，,。.!！?？；;…])"
+_CONSENT_TOUCH = (
+    r"(?:牵(?:[你我]的?)?手|拥抱|亲吻|接吻|(?:有(?:任何)?)?(?:肢体|身体|亲密)接触|"
+    r"(?:被你?(?:触?碰|摸|抱|亲)|(?:触?碰|摸|抱抱?|亲)(?:一下)?[你我](?:的?(?:手|脸|腰|肩膀))?)"
+    rf"(?:一下)?(?=让我|{_CONSENT_END}))"
+)
+_CONSENT_DISTANCE = r"(?:靠(?:我|得)?(?:太|这么|那么)近|靠近我(?!的))"
+_CONSENT = _cue(
+    "意愿与拒绝",
+    r"(?:[你我]愿(?:不愿)?意|不太?愿意|不想|不方便|没准备好|不接受|拒绝了?|别|不要)"
+    r"(?:再|继续|接受|参加)?(?:(?:和|跟|让)[你我])?(?:单独|这次)?"
+    rf"(?:见面(?!试)|见个面|见一面|(?:见|联系)[你我]{_CONSENT_END}|约会(?!议)|约[你我]|赴约|交往|这段关系|"
+    rf"(?:[你我]的)?(?:这次|这个)?(?:约会邀请|邀请|邀约)|(?:一起|出来)(?:吃饭|看电影|喝咖啡)|{_CONSENT_TOUCH})"
+    rf"|(?:可以|能不能|不想你|不喜欢你){_CONSENT_TOUCH}"
+    rf"|(?:你(?:这样|的行为)?|这段关系|{_CONSENT_TOUCH}|{_CONSENT_DISTANCE})让我不舒服"
+    r"|尊重[你我]的(?:边界|界限|意愿)|(?:和|跟)我保持距离|先征得我的同意"
+    rf"|(?:别|不要)再?{_CONSENT_DISTANCE}"
+    r"|(?:不想继续(?:联系|接触)|(?:我们俩?|我和你|你和我|这段关系)(?:在一起)?(?:还是|也)?不太?合适|"
+    rf"(?:^|[\s，,。！？；：])(?:我还?没准备好|(?:我会?)?尊重你的选择|我不勉强你)){_CONSENT_END}",
+    "原话是否明确提到邀约、接触或相处边界？", "对一件事的回应不能代替对其他事的选择。",
+    "遇到拒绝或犹豫时先停下，尊重对方当下的选择和之后改变想法的权利。",
+)
 
 # A handoff topic can include a question or a refusal. Only concrete task
 # verbs with a clear subject qualify for the narrower, separately cited counts.
@@ -386,11 +408,16 @@ def local_analysis(prepared, sentiment):
         "alternatives": ["工作、作息和线下交流会改变聊天节奏。", "未出现消息的日期也可能存在未记录的交流。"],
         "evidenceIds": list(dict.fromkeys([sample[0]["id"], sample[-1]["id"]])),
     }]
-    contributions = "，".join(f"{labels[pid]}发送 {stats['senderCounts'][pid]:,} 条，开启 {stats['sessions']['initiations'][pid]:,} 个会话段"
-                             for pid in labels)
+    visible = preview.get("quality", {}).get("historyCompleteness") == "visible_messages_only"
+    contributions = "，".join(
+        f"{labels[pid]}发送 {stats['senderCounts'][pid]:,} 条，其中 {stats['sessions']['initiations'][pid]:,} 条位于段首"
+        for pid in labels
+    )
     findings.append({
-        "title": "双方表达与开启会话", "observation": contributions + "。",
-        "interpretation": "消息条数受拆分习惯和媒体消息影响，开启会话段也可能只是接续旧话题。",
+        "title": "双方表达与段首消息" if visible else "双方表达与开启会话",
+        "observation": contributions + "。",
+        "interpretation": ("窗口可能从对话中段开始。段首只标识选段中的位置，无法据此判断谁更主动。"
+                           if visible else "消息条数受拆分习惯和媒体消息影响，开启会话段也可能只是接续旧话题。"),
         "alternatives": ["有人习惯一次发完整段落，有人分成多条。", "通话或面对面交流可能承担了主要沟通。"],
         "evidenceIds": [speaker.fallback[0] for speaker in speakers.values() if speaker.fallback],
     })
