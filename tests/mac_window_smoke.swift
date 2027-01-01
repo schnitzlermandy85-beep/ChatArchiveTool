@@ -112,13 +112,21 @@ struct WindowSmoke {
                     selfMenu.dispatchEvent(new Event('change', {bubbles:true}));
                     """)
             }
+            // Earlier rows reorder the participant menu. Review through real
+            // WebKit, then undo in the group scenario without a native read.
+            click("#sessions-more summary")
+            click("#sessions-extend:enabled")
+            waitForElement("#sessions-undo:enabled")
+            if group {
+                click("#sessions-undo:enabled")
+            }
             click("#sessions-start:enabled")
             click("#flow-open:enabled")
             awaitCondition("selected report handoff") { !launched.isEmpty }
             let prefix = home.absoluteString + "#open-history-"
             precondition(launched.count == 1 && launched[0].absoluteString.hasPrefix(prefix))
             precondition(launched[0].absoluteString.count > prefix.count)
-            print("PASS: macOS WebKit, synthetic \(scenario), visible selection, confirmed identity, offline report, history handoff")
+            print("PASS: macOS WebKit, synthetic \(scenario), screen revision, confirmed identity, offline report, history handoff")
             return
         }
         for _ in 0..<2 {

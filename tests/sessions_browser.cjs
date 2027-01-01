@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const { createInterface } = require('node:readline');
 const path = require('node:path');
 const { chromium } = require('playwright');
+const screens = require('./screen_checks.cjs');
 const out = process.env.CHATARCHIVE_SCREENSHOTS;
 const steps = [];
 const size = { width:1320, height:902 };
@@ -237,6 +238,7 @@ const size = { width:1320, height:902 };
     await existing.close();
     assert.deepEqual(clientCalls.slice(beforeRepeat),['status','list','read']);
     assert.equal(await p.evaluate(()=>state.analysisArchive),archiveBefore);
+    await screens.privateReview(p, {out, size, fits, clientCalls});
     await p.click('#sessions-back');
     await p.getByRole('button',{name:/周五交稿/}).click();
     await p.waitForSelector('#sessions-review');
@@ -263,11 +265,14 @@ const size = { width:1320, height:902 };
     // A stale background field must not change what was shown in the modal.
     await p.evaluate(path=>{document.getElementById('output').value=path},originalOutput);
     await p.check('#sessions-group');
+    await screens.groupReview(p);
     await p.click('#sessions-start');
     await p.waitForFunction(()=>state.reportFlow?.phase==='complete' && state.reportFlow?.relationship==='group');
     await p.evaluate(old=>renderState(old),firstSnapshot);
     assert.equal(await p.evaluate(()=>state.reportFlow.relationship),'group');
     assert.match(await p.textContent('#flow-summary'),/3 位发言者/);
+    assert.equal(await p.evaluate(()=>state.summary.visibleScreenCount), 2);
+    assert.equal(await p.evaluate(()=>state.summary.messageCount), 23);
     assert.equal(await fs.realpath(path.dirname(await p.evaluate(()=>state.analysisArchive))),await fs.realpath(output));
     const activeList = p.waitForResponse(origin+'/api/sessions/list');
     await p.click('#client-qq');
@@ -291,7 +296,8 @@ const size = { width:1320, height:902 };
     assert.equal(await p.evaluate(()=>state.reportFlow.relationship),'group');
     await p.press('#sessions-search','Escape');
     assert.equal(await p.inputValue('#sessions-search'),'');
-    assert.equal(await p.locator('#sessions-items button').count(),4);
+    assert.equal(await p.locator('#sessions-items button').count(),5);
+    await screens.oneSpeaker(p);
     await p.keyboard.press('Escape');
     await p.waitForSelector('#sessions-dialog',{state:'hidden'});
     // An existing regular file cannot receive an archive. Retain the choice
@@ -301,6 +307,10 @@ const size = { width:1320, height:902 };
     await p.getByRole('button',{name:/周五交稿/}).click();
     await p.waitForSelector('#sessions-review');
     await p.selectOption('#sessions-self','1');
+    await p.click('#sessions-more summary');
+    await screens.change(p,'extend',23);
+    await screens.change(p,'extend',30);
+    await p.click('#sessions-more summary');
     const beforeCorrection = clientCalls.length;
     await p.click('#sessions-start');
     await p.getByText(/保存位置不可用/).waitFor();
@@ -312,6 +322,18 @@ const size = { width:1320, height:902 };
     await p.click('#sessions-start');
     await p.waitForFunction(()=>state.reportFlow?.phase==='complete' && state.reportFlow?.relationship==='friend');
     assert.deepEqual(clientCalls.slice(beforeCorrection),['export','export']);
+    assert.equal(await p.evaluate(()=>state.summary.messageCount), 30);
+    const [combined]=await Promise.all([p.waitForEvent('popup'),p.click('#flow-open')]);
+    await combined.waitForSelector('#print-report');
+    assert.match(await combined.innerText('body'), /手动选取 3 屏，已去掉 6 条重叠记录/);
+    if (out) {
+      const response = await combined.request.get(combined.url());
+      assert.ok(response.ok());
+      const html = await response.text();
+      assert.doesNotMatch(html, /小禾|阿岚|127\.0\.0\.1|\/Users\//);
+      await fs.writeFile(path.join(out,'multiscreen.html'), html);
+    }
+    await combined.close();
     await p.click('#folder-list');
     await p.waitForSelector('#sessions-items button');
     assert.equal(await p.locator('#sessions-items button').count(),3);
@@ -494,6 +516,7 @@ const size = { width:1320, height:902 };
     assert.deepEqual(clientCalls.slice(beforeWake), ['clear']);
     assert.deepEqual(clearRequests.at(-1), reviewed);
     await p.keyboard.press('Escape');
+    await screens.interrupted(p, {origin, openReview, cleared, clearRequests, clientCalls});
 
     // Discard before checking permissions or opening a folder chooser. Neither
     // of these paths will obtain a replacement listing to invalidate the old one.

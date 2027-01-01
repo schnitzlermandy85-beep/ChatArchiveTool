@@ -21,6 +21,7 @@
     <script src="/connection.js" defer></script>
     <script src="/qq-sessions.js" defer></script>
     <script src="/session-list.js" defer></script>
+    <script src="/session-review.js" defer></script>
     <script src="/pending.js" defer></script>
     <script src="/sessions.js" defer></script>
     <script src="/history.js" defer></script>
@@ -1425,7 +1426,7 @@
                 <li>
                   搜索框可用空格组合关键词。只有一项匹配时按回车选中，多项时用方向键选择。按 Esc 可清除筛选。点“返回列表”可换人，原来的选段不会保存。
                 </li>
-                <li>需要更多记录时，可以导入文件或连接本机 QQ 导出服务。Mac 的服务设置在“其他导出方式”里。微信官方传输的记录由微信管理。</li>
+                <li>需要前几条消息时，展开“补充更早的消息”。回原会话上翻，保留至少两条不同的连续消息，再点“追加上一屏”。可逐屏撤销。若要覆盖更长时间，可导入已有文件或在“其他导出方式”连接本机 QQ 导出服务。</li>
                 <li>手动导出时，在“本次任务”里选关系视角和“导出并生成报告”。只想留存记录时选“仅保存档案”。</li>
                 <li>如果出现“哪位是你？”，点本人昵称即可继续。完成后点“打开关系报告”，可打印为 PDF。点“换个视角”可直接复用本次档案。</li>
               </ol>
@@ -1924,6 +1925,36 @@
         <div class="session-range">
           <p id="sessions-range"></p>
           <p id="sessions-coverage" class="field-hint"></p>
+          <p id="sessions-peer" role="status" hidden>目前只看到一位发言者。请追加更早的消息，看到另一位发言后再核对本人。</p>
+          <details id="sessions-more" hidden>
+            <summary>
+              <svg aria-hidden="true"><use href="#i-chevron" /></svg>
+              补充更早的消息
+              <small id="sessions-screen-count"></small>
+            </summary>
+            <div id="sessions-more-help" class="field-hint">
+              回原会话上翻，保留至少 2 条连续且内容不同的完整消息。最多 20 屏。
+              <button type="button" class="text-button" id="sessions-example-toggle"
+                      aria-expanded="false" aria-controls="sessions-example">怎么翻？</button>
+            </div>
+            <figure id="sessions-example" hidden>
+              <div class="overlap-row" aria-hidden="true">
+                <span>当前选段</span><b>3</b><b>4</b><i>5</i><i>6</i>
+              </div>
+              <div class="overlap-row" aria-hidden="true">
+                <span>上翻后</span><i>1</i><i>2</i><b>3</b><b>4</b>
+              </div>
+              <figcaption>每格代表一条消息。上翻后仍能看到第 3、4 条，两屏合并后共 6 条。</figcaption>
+            </figure>
+            <p id="sessions-more-limit" class="field-hint" hidden></p>
+            <div class="sessions-more-actions">
+              <button type="button" class="button secondary small" id="sessions-extend" aria-describedby="sessions-more-help">
+                追加上一屏
+              </button>
+              <button type="button" class="text-button" id="sessions-undo" hidden>撤销上一屏</button>
+            </div>
+          </details>
+          <p id="sessions-more-note" role="status" aria-atomic="true"></p>
         </div>
         <aside id="sessions-repeat" hidden>
           <p id="sessions-existing" role="status"></p>

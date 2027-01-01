@@ -37,6 +37,14 @@ module.exports = async function checkSupport(page, out) {
     });
     assert.doesNotMatch(arbitrary,/PRIVATE_|Users|127\.0\.0\.1|__proto__|toString/);
     assert.match(arbitrary,/版本未知/);
+    const windowIssue = await page.evaluate(() => {
+      rememberSessionIssue('ambiguous_window');
+      const snapshot = supportSnapshot({}, {});
+      rememberSessionIssue('not_running');
+      return snapshot;
+    });
+    assert.match(windowIssue.tip,/只保留客户端主窗口/);
+    assert.match(windowIssue.text,/无法核对原窗口/);
     assert.equal(await page.evaluate(()=>window.copies.length),0);
     await page.click('#support-copy');
     await page.getByText('已复制到剪贴板',{exact:true}).waitFor();

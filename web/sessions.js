@@ -6,6 +6,7 @@ function setupSessions(config, intake) {
   const dialog = $('sessions-dialog');
   const picker = createSessionList(select);
   const search = $('sessions-search');
+  const panel = createSessionReview(dialog, changeScreen);
   const roles = new Map(config.relationshipRoles.map(r=>[r.id,r]));
   populateRoleMenu($('client-role'), roles);
   let source, client, preview, busy = false, folderPath = '';
@@ -45,9 +46,7 @@ function setupSessions(config, intake) {
   function clearReview() {
     preview = null;
     $('sessions-review').hidden = true;
-    $('sessions-repeat').hidden = true;
-    $('sessions-existing').textContent = '';
-    $('sessions-contact').textContent = $('sessions-coverage').textContent = $('sessions-range').textContent = '';
+    panel.clear();
     $('sessions-save-location').textContent = $('sessions-save-location').title = '';
     $('sessions-location').removeAttribute('aria-invalid');
     $('sessions-self').replaceChildren();
@@ -63,8 +62,8 @@ function setupSessions(config, intake) {
     $('sessions-choices').hidden = $('sessions-request').hidden = true;
     say('');
   }
-  // Only a successful list or read grants a new lifetime. Returning to the
-  // list, choosing a destination and foregrounding the page never renew it.
+  // Successful lists, reads and explicit revisions renew the lifetime.
+  // Going back, choosing a destination and foregrounding never do.
   function armExpiry(data, started) {
     clearTimeout(expiryTimer);
     const seconds = data.expiresInSeconds;
@@ -78,10 +77,14 @@ function setupSessions(config, intake) {
   }
   function expire() {
     if (!deadline) return;
+    endSelection('会话选择已过期。请点「刷新会话」重新选择并核对。');
+  }
+  function endSelection(message) {
     if (request) request.cancelled = true;
     reset();
     $('sessions-guide').textContent = clientGuide;
-    say('会话选择已过期。请点「刷新会话」重新选择并核对。', true);
+    say(message, true);
+    dialog.scrollTop = 0;
     // An outstanding read must release its result before accepting a retry.
     if (!busy) void clear();
   }
@@ -96,13 +99,7 @@ function setupSessions(config, intake) {
     return true;
   }
   function reviewControls() {
-    const group = $('sessions-group').checked;
-    $('sessions-group').disabled = busy;
-    $('sessions-identify').hidden = $('sessions-private').hidden = group || preview.group;
-    $('sessions-start').disabled = busy || !preview.output || (!group && (preview.group || !$('sessions-self').value));
-    const kind = group || preview.group ? '群聊' : '私聊';
-    $('sessions-start').textContent = preview.matchingReport
-      ? '确认' + kind + '并另存一份新报告' : '确认' + kind + '并生成离线报告';
+    panel.lock(preview, busy);
   }
   function review(data) {
     // Freeze the reviewed location. Only the picker's own location button can
@@ -113,26 +110,46 @@ function setupSessions(config, intake) {
     $('sessions-guide').textContent='核对来源、范围和身份。确认后会在本机保存档案并生成报告。';
     $('sessions-review').hidden = false;
     $('sessions-contact').textContent = data.name;
-    const {start, end, precision} = data.coverage;
-    const last = end.slice(0,10) === start.slice(0,10) ? end.slice(11) : end;
-    $('sessions-range').textContent = start + (start === end ? '' : ' 至 ' + last) +
-      ' · 本机时间，精确到' + (precision === 'second' ? '秒' : '分钟');
-    $('sessions-coverage').textContent = '本次可见选段 · '+data.count+' 条文字 · '+data.memberCount+
-      ' 位发言者'+(data.skipped?' · 跳过 '+data.skipped+' 项':'')+'。不含完整历史和原始附件。';
-    $('sessions-repeat').hidden = !data.matchingReport;
-    $('sessions-existing').textContent = data.matchingReport
-      ? '本次可见选段与上次相同，已有「' + data.matchingReport.label + '」报告。' : '';
+    panel.show(data);
     updateLocation();
     $('sessions-group').checked = false;
-    const choices = [new Option('请选择本人','')];
-    data.participants.forEach((person,i)=>choices.push(new Option(person.name+' · '+person.count+' 条',String(i),false,person.suggested)));
-    $('sessions-self').replaceChildren(...choices);
     $('client-role').value = sourcePicker.quick ? 'friend' : $('flow-role').value || 'friend';
     setSelfRole('client', sourcePicker.quick ? '' : selectedSelfRole('flow'));
     say('');
     reviewControls();
     requestAnimationFrame(() => {
       if (preview?.ticket === data.ticket && dialog.open) $('sessions-contact').focus({preventScroll:true});
+    });
+  }
+  function changeScreen(adding) {
+    if (!preview) return;
+    const ticket = preview.ticket;
+    return task('', async valid => {
+      panel.begin(adding);
+      const started = Date.now();
+      let data;
+      try {
+        data = await api(adding ? 'sessions/extend' : 'sessions/undo', {ticket});
+        if (data.ok === false) throw Object.assign(new Error(data.error), {code:data.code});
+      } catch (error) {
+        if (!valid() || preview?.ticket !== ticket) return;
+        // Never switch or re-read the client to recover from a failed merge.
+        if (error.code === 'session_expired') return expire();
+        if (error.code) rememberSessionIssue(error.code);
+        panel.failed(error.message, adding, valid);
+        return;
+      }
+      if (!valid() || preview?.ticket !== ticket) return;
+      const previous = preview;
+      if (!panel.compatible(data, previous, client, adding)) {
+        endSelection('无法核对更新后的会话和选段。请点「刷新会话」重新选择。');
+        return;
+      }
+      armExpiry(data, started);
+      if (!valid()) return;
+      rememberSessionIssue('');
+      preview = {...data, output:previous.output};
+      panel.changed(data, previous, adding, valid);
     });
   }
   $('sessions-open-previous').onclick = () => {

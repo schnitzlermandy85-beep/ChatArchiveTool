@@ -44,9 +44,15 @@ def scenario(test, platform_name, directory):
                 assert summary['demo'] and sum(summary['sentiment'].values()) == 1724
                 return
             assert [call.args[:2] for call in helper.call_args_list] == [
-                (operation, platform_name) for operation in ('status', 'list', 'read')]
+                (operation, platform_name) for operation in ('status', 'list', 'read', 'extend')]
             assert snapshot['summary']['historyCompleteness'] == 'visible_messages_only'
-            assert summary['messageCount'] == 16
+            if platform_name == 'WeChat':
+                assert snapshot['summary']['visibleScreenCount'] == 2
+                assert snapshot['summary']['overlapRows'] == 3
+                assert summary['messageCount'] == 23
+            else:
+                assert 'visibleScreenCount' not in snapshot['summary']
+                assert summary['messageCount'] == 16
             assert summary['relationship'] == ('friend' if platform_name == 'WeChat' else 'group')
             entry, = controller.history.entries()
             assert entry['id'] == snapshot['analysisHistoryId'] and entry['platform'] == platform_name
