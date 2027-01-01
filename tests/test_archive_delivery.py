@@ -123,6 +123,35 @@ class ReviewedExportTests(unittest.TestCase):
         source.write_bytes(native_text(group=True) + b'\n')
         self.assertIn('重新扫描', self.post('wechat/participants', request, 400)['error'])
 
+    def test_analysis_must_start_in_time_but_may_finish_after_the_selection_expires(self):
+        _, body = self.select()
+        self.post('start', body)
+        self.done()
+        original = web_app.analyze_prepared
+        with patch('local_sessions.monotonic', return_value=10) as now:
+            choice = self.choose(Path(body['output']))
+            request = dict(archive=choice['path'], sourceReview=choice['sourceReview'],
+                           mode='local', relationship='friend')
+            preview = self.post('analysis/prepare', request)
+            now.return_value += 601
+            with patch.object(web_app, 'analyze_prepared') as analyze:
+                self.post('analysis/start', dict(mode='local', previewId=preview['previewId']))
+                self.assertIn('重新扫描', self.done('error')['stage'])
+                analyze.assert_not_called()
+
+            choice = self.choose(Path(body['output']))
+            request['sourceReview'] = choice['sourceReview']
+            preview = self.post('analysis/prepare', request)
+
+            def slow_job(*args, **kwargs):
+                now.return_value += 1200
+                return original(*args, **kwargs)
+
+            with patch.object(web_app, 'analyze_prepared', side_effect=slow_job):
+                self.post('analysis/start', dict(mode='local', previewId=preview['previewId']))
+                self.assertTrue(self.done()['analysisResult'])
+            self.assertIn('重新扫描', self.post('analysis/prepare', request, 400)['error'])
+
     def test_short_reexport_preserves_old_report_without_copying_older_chunks(self):
         data = json.loads(qq_data())
         messages = data['messages']

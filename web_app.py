@@ -23,7 +23,7 @@ from voice_progress import VoiceProgress
 from export_plan import date_filter as date_filter  # Compatibility for existing integrations.
 from wechat_adapter import export_wechat, bundle_wechat, runtime_path
 from relationship import inspect_archive, prepare_analysis, analyze_prepared
-from relationship_report import write_report
+from relationship_report import DEMO_NOTICE, write_report
 from report_flow import ExportReport, saved_group, check_group_stamp
 from report_history import ReportHistory
 from file_intake import FileIntake
@@ -617,7 +617,9 @@ class Controller:
         )
         is_group = bool(flow and flow.is_group) or '_groupStamp' in prepared
         if review:
-            review()
+            # Consent was submitted while the picker choice was still active.
+            # Long analysis must still check the source after the form expires.
+            review = review.bind()
         check_group_stamp(prepared)
         evidence = None
         if is_group:
@@ -635,7 +637,7 @@ class Controller:
             except Exception:
                 self.log('本次无法提供上下文回看，报告仍将保存。')
         if demo:
-            report['summary'] = '本报告使用程序生成的示例对话，仅用于演示。' + report['summary']
+            report['summary'] = DEMO_NOTICE + report['summary']
         if self.stop.is_set():
             raise Cancelled('关系分析已停止，没有发布新报告')
         if flow:

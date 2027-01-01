@@ -1,7 +1,7 @@
 """Local session sources and opt-in resumptions for the desktop controller."""
 
 from collections import Counter
-from functools import partial
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import secrets
@@ -67,6 +67,21 @@ def _identifier(p):
     return p['id']
 
 
+@dataclass(frozen=True, repr=False)
+class ReviewedSource:
+    """Form checks expire. An admitted job keeps checking its original snapshot."""
+
+    folders: LocalSessions
+    key: str
+    path: str
+
+    def __call__(self):
+        self.folders.check_review(self.key, self.path)
+
+    def bind(self):
+        return self.folders.bind_review(self.key, self.path)
+
+
 class SessionWorkspace:
     def __init__(self, root):
         self.folders = LocalSessions()
@@ -78,9 +93,9 @@ class SessionWorkspace:
         """Bind the folder picker handle to the same path across background work."""
         if 'sourceReview' not in body:
             return None
+        check = ReviewedSource(self.folders, body['sourceReview'], body.get(field))
         if start_job:
-            return self.folders.bind_review(body['sourceReview'], body.get(field))
-        check = partial(self.folders.check_review, body['sourceReview'], body.get(field))
+            return check.bind()
         check()
         return check
 
