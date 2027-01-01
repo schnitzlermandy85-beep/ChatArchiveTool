@@ -17,6 +17,10 @@ function setupReportFlow(config) {
   populateRoleMenu($('shot-role'), roles);
   $('flow-role').value = $('shot-role').value = 'friend';
   let chosenJob = '', lastResult = null, waiting = false;
+  function canSubmit() {
+    const next = $('flow-next');
+    return !waiting && (next.hidden || next.getAttribute('aria-expanded') === 'true');
+  }
   function groupChat() {
     return (mode === 'direct' && platform === 'QQ' && selectedSession !== null &&
       sessionItems.find(s => s.index === selectedSession)?.kind === '群聊') || importFields.groupCandidate;
@@ -97,8 +101,8 @@ function setupReportFlow(config) {
     $('flow-role').disabled = $('flow-self-role').disabled = busy || waiting;
     $('flow-local').disabled = $('flow-archive').disabled = busy || waiting;
     $('shot-role').disabled = $('shot-self-role').disabled = $('shot-auto').disabled = busy;
-    $('flow-settings').hidden = !!active || exporting;
-    $('flow-next').hidden = !available || !!active;
+    $('flow-settings').hidden = !!active || exporting || !!sourcePicker?.quick;
+    $('flow-next').hidden = !available || !!active || !!sourcePicker?.quick;
     if (lastResult !== state.archiveRevision || active || exporting) {
       $('flow-next').setAttribute('aria-expanded','false');
       $('flow-next').textContent = '开始下一次导出';
@@ -132,7 +136,7 @@ function setupReportFlow(config) {
       $('flow-open').firstChild.textContent = groupResult ? '打开群聊报告 ' : '打开关系报告 ';
     }
     for (const id of ['flow-open','flow-adjust','flow-ai']) $(id).disabled = busy || waiting;
-    $('flow-stats').hidden = !available && !state.busy;
+    $('flow-stats').hidden = (!available && !state.busy) || (complete && !state.voiceCount);
     $('open-archive').hidden = $('open-folder').hidden = !available;
     if (!available) $('save-copy').hidden = true;
     $('after-export-analysis').hidden = !available || complete || identity || !!active ||
@@ -170,7 +174,7 @@ function setupReportFlow(config) {
       }
       if (identity && !card.classList.contains('planning')) $('ready-hint').textContent = '上方可继续本次分析，重新导出将结束这次选择。';
     }
-    $('start').disabled = busy || waiting || !ready();
+    $('start').disabled = busy || !canSubmit() || !ready();
     $('shot-role').hidden = !$('shot-auto').checked;
     $('shot-export').textContent = $('shot-auto').checked ? '3. 保存并生成离线报告' : '3. 保存截图档案';
   }
@@ -212,6 +216,6 @@ function setupReportFlow(config) {
       $('flow-next').click();
   }
   $('export-form').addEventListener('input', prepareNext);
-  flowUI = {plan, render, review, prepareNext, requestIdentity};
+  flowUI = {plan, render, review, prepareNext, requestIdentity, canSubmit};
   render();
 }

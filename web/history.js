@@ -1,5 +1,11 @@
 'use strict';
 
+// Address the chosen bookmark directly. A newer report can become current
+// while this dialog is open, so never substitute the latest report route.
+function openHistoryReport(id) {
+  window.open('/history/' + encodeURIComponent(id) + '/report.html', '_blank', 'noopener');
+}
+
 // Only the index and monthly aggregates are requested here. The report itself
 // is opened by an explicit click, in a separate, authenticated browser view.
 function openHistory() {
@@ -28,11 +34,26 @@ function openHistory() {
     <div id="history-workspace" hidden>
       <section class="history-sidebar" aria-labelledby="history-count">
         <div class="history-row">
-          <h3 id="history-count"></h3>
+          <h3 id="history-count" aria-live="polite" aria-atomic="true"></h3>
           <button id="history-clear" type="button" class="text-button">清空索引</button>
         </div>
-        <div id="history-list"></div>
+        <div class="history-search" role="search">
+          <svg aria-hidden="true"><use href="#i-search"/></svg>
+          <input type="search" id="history-search" aria-label="搜索本机报告" aria-controls="history-list"
+            aria-describedby="history-search-tip" aria-keyshortcuts="Control+f Meta+f"
+            autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+            placeholder="别名、视角、生成日期" enterkeyhint="search">
+          <button type="button" id="history-search-clear" aria-label="清除搜索" title="清除搜索 (Esc)" hidden>×</button>
+        </div>
+        <p id="history-search-tip"></p>
+        <div id="history-list" role="group" aria-label="本机报告列表"></div>
       </section>
+      <div id="history-prompt" hidden>
+        <svg aria-hidden="true"><use href="#i-search"/></svg>
+        <h3 id="history-prompt-title"></h3>
+        <p id="history-prompt-copy"></p>
+        <button type="button" id="history-show-all" class="button secondary small">查看全部报告</button>
+      </div>
       <section id="history-detail" aria-labelledby="history-name">
         <div class="history-row">
           <div>
@@ -62,7 +83,7 @@ function openHistory() {
           </div>
         </form>
         <div class="history-compare">
-          <label for="history-other">对比报告</label><select id="history-other"></select>
+          <label for="history-other">对比报告</label><select id="history-other" title="从全部可用报告中选择"></select>
         </div>
         <p id="history-overlap" role="status" hidden></p>
         <div id="history-loading" role="status"></div>
@@ -98,14 +119,12 @@ function openHistory() {
     unverified: '完整性未经核验',
     unknown: '完整性未知',
   };
-  function origin(report) {
-    const platform = { QQ: 'QQ', WeChat: '微信' }[report.platform] || '本机档案';
-    return platform + ' · ' + (scopes[report.historyCompleteness] || scopes.unknown);
-  }
+  const platform = (item) => ({ QQ: 'QQ', WeChat: '微信' }[item.platform] || '');
+  const origin = (report) => (platform(report) || '本机档案') + ' · ' + (scopes[report.historyCompleteness] || scopes.unknown);
   const count = (n) => n.toLocaleString('zh-CN');
   const timestamp = (entry) => entry.generatedAt.replace('T', ' ').slice(0, 19);
   const title = (entry) => entry.label + ' · ' + (modes[entry.mode] || '关系报告');
-  let entries = [], current, series, months;
+  let entries = [], cards = [], current, series, months;
   let revision = 0;
   let updating = false;
   const month = $('history-month');
@@ -113,6 +132,9 @@ function openHistory() {
   for (const [key, label] of Object.entries(tones)) metric.append(new Option(label + '占比', key));
   const other = $('history-other');
   const list = $('history-list');
+  const search = $('history-search');
+  const clearSearch = $('history-search-clear');
+  const clearIndex = $('history-clear');
   const detail = $('history-detail');
   const notice = $('history-notice');
   const alias = $('history-alias');
@@ -289,6 +311,8 @@ function openHistory() {
 
   function select(entry, preserve = false) {
     current = entry;
+    detail.hidden = false;
+    $('history-prompt').hidden = true;
     editAlias(false);
     edit.textContent = entry.alias ? '编辑别名' : '添加别名';
     notice.hidden = true;
@@ -311,35 +335,125 @@ function openHistory() {
     compare();
   }
 
+  // Build this once from the local index. Typing never loads a report or sends search terms.
+  const fold = (text) => text.normalize('NFKC').toLowerCase();
+  function indexCard(item) {
+    const button = node('button', 'history-entry');
+    button.type = 'button';
+    button.dataset.id = item.id;
+    const source = platform(item);
+    const generated = timestamp(item);
+    const date = generated.slice(0, 10);
+    const [year, mm, dd] = date.split('-');
+    const words = [item.alias, title(item).replace(/\s+/g, ''), generated, date.replaceAll('-', ''),
+      date.replaceAll('-', '/'), date.replaceAll('-', '.'), year + '年' + Number(mm) + '月' + Number(dd) + '日',
+      year + '年' + mm + '月' + dd + '日',
+      source, source && item.platform];
+    if (item.alias) button.append(node('strong', '', item.alias));
+    button.append(node(item.alias ? 'span' : 'strong', '', title(item)),
+      node('span', '', (source ? source + ' · ' : '') + generated + ' 生成'),
+      node('span', '', item.start && item.end ? item.start + ' 至 ' + item.end : '日期范围未知'));
+    if (!item.available) button.append(node('span', 'history-lost', '文件不可用'));
+    button.onclick = () => select(item);
+    return { button, text: fold(words.join('\n')) };
+  }
+
+  function filterList() {
+    const terms = fold(search.value).trim().split(/\s+/).filter(Boolean);
+    const matches = cards.filter((card) => terms.every((term) => card.text.includes(term)));
+    const filtering = !!search.value;
+    clearIndex.hidden = filtering;
+    clearIndex.disabled = filtering;
+    clearSearch.hidden = !filtering;
+    $('history-count').textContent = filtering ? '匹配 ' + count(matches.length) + ' / ' + count(cards.length)
+      : '本机报告 · ' + count(cards.length);
+    list.replaceChildren(...matches.map((card) => card.button));
+    list.hidden = !matches.length;
+    // Preserve the exact comparison while it still belongs to the selected row.
+    // If the row drops out, wait for an explicit choice instead of opening another report.
+    const selected = matches.find(({ button }) => button.dataset.id === current?.id);
+    for (const card of matches) card.button.setAttribute('aria-pressed', String(card === selected));
+    detail.hidden = !selected;
+    $('history-prompt').hidden = !!selected;
+    if (selected) return selected.button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    list.scrollTop = list.scrollLeft = 0;
+    $('history-prompt-title').textContent = matches.length ? '选择一份报告' : '没有匹配的报告';
+    $('history-prompt-copy').textContent = matches.length ? '点选列表中的报告，或在搜索框按回车查看第一份。'
+      : '试试更短的别名、视角或生成日期。搜索范围仅限本机索引。';
+    $('history-show-all').hidden = !!matches.length;
+  }
+
+  function resetSearch() {
+    search.value = '';
+    notice.hidden = true;
+    filterList();
+    search.focus();
+  }
+
+  function searchKeys(event) {
+    if (event.isComposing || event.defaultPrevented || updating || !entries.length) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      search.focus();
+      search.select();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (event.key === 'Escape' && search.value) {
+      event.preventDefault();
+      resetSearch();
+      return;
+    }
+    const target = event.target;
+    if (target === search && event.key === 'Enter') {
+      event.preventDefault();
+      const first = list.firstElementChild;
+      if (first && first.dataset.id !== current?.id) first.click();
+      first?.focus();
+      return;
+    }
+    let next;
+    if (target === search && event.key === 'ArrowDown') next = list.firstElementChild;
+    if (target.parentElement === list) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = target.nextElementSibling;
+      if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = target.previousElementSibling || search;
+      if (event.key === 'Home') next = list.firstElementChild;
+      if (event.key === 'End') next = list.lastElementChild;
+    }
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  }
+
   function render(items, preserve = false) {
     entries = items;
+    cards = items.map(indexCard);
     $('history-workspace').hidden = !items.length;
     $('history-empty').hidden = !!items.length;
     list.replaceChildren();
     if (!items.length) {
+      current = null;
+      detail.hidden = true;
       $('history-empty-title').textContent = '暂无历史报告';
       $('history-empty-copy').textContent = '生成一份关系报告后，就可以在这里回看和对比。';
       return;
     }
-    $('history-count').textContent = '本机报告 · ' + count(items.length);
-    for (const item of items) {
-      const button = node('button', 'history-entry');
-      button.type = 'button';
-      button.dataset.id = item.id;
-      if (item.alias) button.append(node('strong', '', item.alias));
-      button.append(node(item.alias ? 'span' : 'strong', '', title(item)), node('span', '', timestamp(item) + ' 生成'),
-        node('span', '', item.start && item.end ? item.start + ' 至 ' + item.end : '日期范围未知'));
-      if (!item.available) button.append(node('span', 'history-lost', '文件不可用'));
-      button.onclick = () => select(item);
-      list.append(button);
-    }
-    select(items.find((e) => e.id === current?.id) || items.find((e) => e.available) || items[0], preserve);
+    const example = items.find(platform) || items[0];
+    const terms = [platform(example) || example.label.split(' · ')[0], example.mode === 'ai' ? 'AI' : '离线'];
+    $('history-search-tip').textContent = '用空格组合关键词，如「' + terms.join(' ') + '」';
+    const previous = items.find((e) => e.id === current?.id);
+    current = previous || (search.value ? null : items.find((e) => e.available) || items[0]);
+    if (current) select(current, preserve);
+    filterList();
   }
 
   async function load(action, value) {
     if (updating) return;
     const clear = action === 'clear';
     const rename = action === 'alias';
+    if (clear && search.value) return;
+    if (action && !clear && (!current || detail.hidden)) return;
     if (action && !rename && !confirm((clear ? '清空本机的全部报告索引？' : '从本机索引移除这份报告？') +
         '\n原报告和聊天档案都会保留。')) return;
     updating = true;
@@ -361,7 +475,7 @@ function openHistory() {
           : clear ? '索引已清空，原报告已保留。' : '记录已移除，原报告已保留。';
         notice.hidden = false;
         $('history-workspace').inert = false;
-        (rename ? edit : $('history-close')).focus();
+        (detail.hidden && entries.length ? search : rename ? edit : $('history-close')).focus();
       }
     } catch (error) {
       if (!dialog.open) return toast(error.message);
@@ -388,7 +502,11 @@ function openHistory() {
   $('history-reload').onclick = compare;
   $('history-retry').onclick = () => load();
   $('history-reset').onclick = () => load('clear');
-  $('history-clear').onclick = () => load('clear');
+  dialog.addEventListener('keydown', searchKeys);
+  search.oninput = () => { notice.hidden = true; filterList(); };
+  clearSearch.onclick = resetSearch;
+  $('history-show-all').onclick = resetSearch;
+  clearIndex.onclick = () => load('clear');
   $('history-forget').onclick = () => load('forget');
   edit.onclick = () => editAlias(aliasForm.hidden);
   $('history-alias-cancel').onclick = () => { editAlias(false); edit.focus(); };
@@ -409,7 +527,7 @@ function openHistory() {
     load('alias', value);
   };
   $('history-alias-delete').onclick = () => load('alias', '');
-  $('history-open').onclick = () => window.open('/history/' + encodeURIComponent(current.id) + '/report.html', '_blank', 'noopener');
+  $('history-open').onclick = () => openHistoryReport(current.id);
   $('history-close').onclick = () => dialog.close();
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
   dialog.onclose = () => {

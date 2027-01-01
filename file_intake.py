@@ -15,18 +15,26 @@ import shutil
 import sys
 import tempfile
 import threading
+from typing import NamedTuple
 import zipfile
 
-from analysis_input import MAX_MANIFEST_BYTES, _chunks, group_signal
+from analysis_input import MAX_MANIFEST_BYTES, _chunks, chat_metadata, group_signal
 from wechat_native import HEADER, transcripts, validated_entries
+
+
+class _Hint(NamedTuple):
+    platform: str
+    kind: str
+    group: bool = False
+
 
 MAX_DROP_BYTES = 256 * 1024 * 1024
 _READ_SIZE = 256 * 1024
 _EXTENSIONS = {'.json', '.jsonl', '.txt', '.zip'}
-_UNKNOWN = ('unknown', 'unknown')
-_NATIVE = ('WeChat', 'wechat-native')
-_WECHAT = ('WeChat', 'wechat-json')
-_QQ = ('QQ', 'qq')
+_UNKNOWN = _Hint('unknown', 'unknown')
+_NATIVE = _Hint('WeChat', 'wechat-native')
+_WECHAT = _Hint('WeChat', 'wechat-json')
+_QQ = _Hint('QQ', 'qq')
 _LOCAL_ONLY = '请选择本机上的文件或目录。网络共享请先复制到本机。'
 _WHITESPACE = re.compile(r'\s*')
 _COLON = re.compile(r'\s*:\s*')
@@ -109,10 +117,28 @@ def _row_type(row):
         return _UNKNOWN
     if row.get('id') is not None and isinstance(row.get('sender'), dict):
         if 'analysisText' in row or ('parts' in row and 'text' in row):
-            return 'unknown', 'archive'
+            return _Hint('unknown', 'archive')
         if 'content' in row or 'text' in row:
             return _QQ
     return _UNKNOWN
+
+
+def _session_hint(route, manifest, first=None):
+    """Keep explicit group evidence attached to the matching route only.
+
+    Use the importer's metadata rules. A preview can use an already decoded
+    first row, but never reads additional chunks or estimates participant counts.
+    """
+    if route == _UNKNOWN:
+        return route
+    try:
+        chat = chat_metadata(manifest)
+    except ValueError:
+        # The full importer reports malformed session metadata on selection.
+        return route
+    if chat.get('type') == 'group' or (isinstance(first, dict) and group_signal(first, message=True)):
+        return route._replace(group=True)
+    return route
 
 
 def _json_header(text):
@@ -142,13 +168,17 @@ def _json_header(text):
     return header
 
 
-def _json_hint(path, hints=None):
+def _json_hint(path):
     suffix = path.suffix.lower()
-    size = MAX_MANIFEST_BYTES if path.name.lower() == 'manifest.json' else _READ_SIZE
+    manifest = path.name.lower() == 'manifest.json'
+    size = MAX_MANIFEST_BYTES if manifest else _READ_SIZE
     raw = _prefix(path, size+1)
+    if manifest and len(raw) > size:
+        raise ValueError('聊天清单过大，请选择单个会话')
     if suffix == '.jsonl':
         line = next((line for line in raw.decode('utf-8-sig', 'replace').splitlines() if line.strip()), '')
-        return _row_type(json.loads(line)) if line else _UNKNOWN
+        first = json.loads(line) if line else None
+        return _session_hint(_row_type(first), {}, first)
     if len(raw) > size:
         text = codecs.getincrementaldecoder('utf-8-sig')().decode(raw)
         data = _json_header(text)
@@ -160,7 +190,7 @@ def _json_hint(path, hints=None):
         companion = path.parent / 'messages.jsonl'
         if _link(companion) or not companion.is_file():
             raise ValueError('请选含 messages.jsonl 的完整聊天档案目录')
-        return _platform(data), 'archive'
+        return _session_hint(_Hint(_platform(data), 'archive'), data)
     if 'chunked' in data:
         for relative, _ in _chunks(data):
             target = path.parent
@@ -170,21 +200,16 @@ def _json_hint(path, hints=None):
                     raise ValueError('分块目录包含链接，请选择原始导出文件夹')
             if not target.is_file() or not target.resolve().is_relative_to(path.parent):
                 raise ValueError('分块清单需要配套消息，请选择 QQ 导出目录或完整 ZIP')
-        return _QQ
+        return _session_hint(_QQ, data)
     rows = data.get('messages')
     if not isinstance(rows, list):
         return _UNKNOWN
-    if hints is not None and group_signal(data):
-        hints['groupChat'] = True
-    if 'exporter_version' in data:
-        return _WECHAT
-    if rows and isinstance(rows[0], dict):
-        first = rows[0]
-        if 'local_id' in first and 'sender_username' in first and len(raw) > size:
-            return _WECHAT
-        if _row_type(first) == _QQ:
-            return _QQ
-    return _QQ if isinstance(data.get('chatInfo'), dict) else _UNKNOWN
+    first = rows[0] if rows and isinstance(rows[0], dict) else {}
+    if 'exporter_version' in data or (len(raw) > size and 'local_id' in first and 'sender_username' in first):
+        return _session_hint(_WECHAT, data, first)
+    if _row_type(first) == _QQ or isinstance(data.get('chatInfo'), dict):
+        return _session_hint(_QQ, data, first)
+    return _UNKNOWN
 
 
 def _zip_hint(path):
@@ -208,9 +233,9 @@ def _zip_hint(path):
             if 'chunked' in data:
                 if any(prefix + filename not in files for filename, _ in _chunks(data)):
                     raise ValueError('ZIP 缺少分块消息文件，请选择完整的 QQ 会话导出')
-                found.append(_QQ)
+                found.append(_session_hint(_QQ, data))
             elif data.get('format') == 'chatarchive/1' and prefix+'messages.jsonl' in files:
-                found.append((_platform(data), 'archive'))
+                found.append(_session_hint(_Hint(_platform(data), 'archive'), data))
         if len(found) > 1:
             raise ValueError('ZIP 包含多个聊天档案，请选择其中一个会话')
         try:
@@ -229,7 +254,8 @@ def _directory_hint(folder):
     if wechat.is_file():
         if rows.is_file() or manifest.is_file():
             return _UNKNOWN
-        return _WECHAT if _json_hint(wechat) == _WECHAT else _UNKNOWN
+        hint = _json_hint(wechat)
+        return hint if hint.kind == 'wechat-json' else _UNKNOWN
     if manifest.is_file():
         hint = _json_hint(manifest)
         if hint != _UNKNOWN:
@@ -282,30 +308,30 @@ class FileIntake:
         except (OSError, RuntimeError, UnicodeError):
             raise ValueError('无法读取选中的导出，请核对文件位置和访问权限') from None
         try:
-            hints = {}
             suffix = source.suffix.lower()
             if source.is_dir():
-                platform, kind = _directory_hint(source)
+                hint = _directory_hint(source)
             elif suffix == '.zip':
-                platform, kind = _zip_hint(source)
+                hint = _zip_hint(source)
             elif suffix == '.txt':
-                platform, kind = _native(_prefix(source, 8192))
+                hint = _native(_prefix(source, 8192))
             elif suffix in ('.json', '.jsonl'):
                 if source.name.lower() == 'messages.jsonl' and (source.parent / 'manifest.json').is_file():
-                    platform, kind = _directory_hint(source.parent)
+                    hint = _directory_hint(source.parent)
                 else:
-                    platform, kind = _json_hint(source, hints)
-                if kind == 'archive' and suffix == '.json':
+                    hint = _json_hint(source)
+                if hint.kind == 'archive' and suffix == '.json':
                     source = source.parent
             else:
                 raise ValueError('请选择 JSON、JSONL、TXT、ZIP 或聊天导出目录')
         except (json.JSONDecodeError, UnicodeError, RecursionError):
-            platform, kind = _UNKNOWN
+            hint = _UNKNOWN
         except (zipfile.BadZipFile, NotImplementedError, RuntimeError):
             raise ValueError('ZIP 损坏或格式不支持，请重新选择完整导出') from None
         except OSError:
             raise ValueError('无法读取选中的导出，请核对文件位置和访问权限') from None
-        return {'path': str(source), 'platform': platform, 'kind': kind, 'name': source.name, **hints}
+        return {'path': str(source), 'platform': hint.platform, 'kind': hint.kind, 'name': source.name,
+                **({'groupChat': True} if hint.group else {})}
 
     def receive(self, stream, length, filename):
         if type(length) is not int or not 0 < length <= MAX_DROP_BYTES:

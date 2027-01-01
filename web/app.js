@@ -1,6 +1,5 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-const auth = document.querySelector('meta[name="archive-token"]').content;
 let platform = 'QQ',
   mode = 'direct',
   selectedSession = null,
@@ -8,33 +7,34 @@ let platform = 'QQ',
   state = {},
   lastLog = 0,
   toastTimer,
-  closing = false,
-  offlineNotified = false;
+  closing = false;
 let activeView = 'export';
-let screenshotPending = false, intakePending = false;
+let screenshotPending = false, intakePending = false, browsePending = false, exportPending = false;
 let wechatSupported = true,
   voiceAvailable = true,
   wechatMac = false;
 const importFields = typeof createImportFields === 'function' ? createImportFields() : null;
 function workspaceBusy() {
-  return !!state.busy || analysis.pending || screenshotPending || intakePending || copyPending;
+  return !!state.busy || analysis.pending || screenshotPending || intakePending ||
+    copyPending || browsePending || exportPending;
 }
-async function api(path, body) {
-  const options = { headers: { 'X-Archive-Token': auth } };
-  if (body !== undefined) {
-    options.method = 'POST';
-    options.headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(body);
-  }
-  const response = await fetch('/api/' + path, options);
-  let data;
+// Only apply a native selection to the screen that requested it. Modal session
+// pickers own their own generation, so they cannot inherit a late form result.
+async function pickExportPath(kind, category) {
+  if (workspaceBusy() || importFields?.pending) return '';
+  const view = activeView;
+  const source = platform;
+  const quick = sourcePicker?.quick;
+  browsePending = true;
+  refreshReadiness();
   try {
-    data = await response.json();
-  } catch {
-    throw new Error('工具连接已断开，请重新启动。');
+    const {path} = await api('browse', {kind, category});
+    if (activeView !== view || platform !== source || sourcePicker?.quick !== quick) return '';
+    return path || '';
+  } finally {
+    browsePending = false;
+    refreshReadiness();
   }
-  if (!response.ok) throw new Error(data.error || '请求未完成，请重试。');
-  return data;
 }
 function toast(message) {
   $('toast').textContent = message;
@@ -73,7 +73,7 @@ function officialWechat() {
 function updateMode() {
   const official = officialWechat();
   $('wechat-official-guide').hidden = !official;
-  $('export-save-card').hidden = official;
+  $('export-save-card').hidden = official || !!sourcePicker?.quick;
   $('export-footer').hidden = official;
   $('export-result-column').hidden = official;
   $('export-view').classList.toggle('official-layout', official);
@@ -92,7 +92,7 @@ function updateMode() {
   closeMenu();
 }
 function ready() {
-  if (officialWechat()) return false;
+  if (sourcePicker?.quick || officialWechat()) return false;
   if (!$('output').value.trim()) return false;
   if (mode === 'import') return !!$('source').value.trim() && !importFields?.pending;
   return platform === 'QQ' ? selectedSession !== null : !!$('keyword').value.trim() && !!state.wechatReady;
@@ -158,6 +158,7 @@ function refreshReadiness() {
               : '在来源设置中安装微信组件';
   refreshAnalysisReadiness();
   flowUI?.render();
+  sourcePicker?.refresh();
   window.sessionPanel?.refresh();
 }
 function renderLogs(logs) {
@@ -214,7 +215,9 @@ function renderComponents(data) {
       : 'Intel Mac 暂无 QCE 原生安装包；可连接自行部署并共享导出目录的本机 QCE 服务，或导入已有文件。';
 }
 function renderState(data) {
+  if (data.snapshotRevision < state.snapshotRevision) return;
   state = data;
+  stateSync.changed();
   syncQQSessions(data);
   const issues = data.operation === 'connect' && ['error','stopped'].includes(data.status)
     ? [data.stage] : data.qqWarnings || [];
@@ -294,7 +297,7 @@ function renderState(data) {
     if (missing) notes.push(`${missing} 个媒体引用缺失`);
     notes.push(...(data.summary.warnings || []));
     if (notes.length) {
-      $('result-notes').textContent = notes.join(' · ');
+      $('result-notes').textContent = notes.map(note => String(note).replace(/。$/, '')).join('。') + '。';
       $('result-notes').hidden = false;
     }
   }
@@ -465,7 +468,9 @@ $('analysis-ai-start').addEventListener('click', async () => {
   }
 });
 $('analysis-open-report').addEventListener('click', () => {
-  if (state.analysisResult) window.open('/analysis/report.html', '_blank', 'noopener');
+  if (!state.analysisResult) return;
+  if (state.analysisHistoryId) openHistoryReport(state.analysisHistoryId);
+  else window.open('/analysis/report.html', '_blank', 'noopener');
 });
 $('analysis-stop').addEventListener('click', () => action('stop'));
 document.querySelectorAll('[data-platform]').forEach((button) =>
@@ -495,39 +500,43 @@ $('source').addEventListener('input', () => {
 });
 document.querySelectorAll('[data-browse]').forEach((button) =>
   button.addEventListener('click', async () => {
-    button.disabled = true;
-    const originPlatform = platform;
     try {
-      const data = await api('browse', { kind: button.dataset.kind, category: button.dataset.category });
-      if (['source', 'media'].includes(button.dataset.browse) && originPlatform !== platform) return;
-      if (data.path) {
+      const path = await pickExportPath(button.dataset.kind, button.dataset.category);
+      if (path) {
         if (button.dataset.browse === 'source' && window.receiveChatFile) {
-          await window.receiveChatFile(data.path, true);
+          await window.receiveChatFile(path, true);
           return;
         }
-        $(button.dataset.browse).value = data.path;
+        $(button.dataset.browse).value = path;
         flowUI?.prepareNext();
         if (button.dataset.browse === 'source') importFields?.reset();
       }
     } catch (e) {
       toast(e.message);
     } finally {
-      button.disabled = workspaceBusy();
       refreshReadiness();
     }
   }),
 );
 $('export-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (!ready() || workspaceBusy()) return;
+  if (!ready() || workspaceBusy() || (flowUI && !flowUI.canSubmit())) return;
   if ($('begin').value && $('end').value && $('begin').value > $('end').value && mode === 'direct') {
     toast('开始日期不能晚于结束日期');
     $('begin').focus();
     return;
   }
   if (flowUI?.requestIdentity()) return;
-  if (await action('start', { ...payload(), ...flowUI?.plan() }) && activeView === 'export' && window.matchMedia?.('(max-width: 800px)').matches)
-    $('export-result-column').scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+  const request = { ...payload(), ...flowUI?.plan() };
+  exportPending = true;
+  refreshReadiness();
+  try {
+    if (await action('start', request) && activeView === 'export' && window.matchMedia?.('(max-width: 800px)').matches)
+      $('export-result-column').scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+  } finally {
+    exportPending = false;
+    refreshReadiness();
+  }
 });
 $('stop').addEventListener('click', () => action('stop'));
 $('install').addEventListener('click', () => action('install'));
@@ -550,11 +559,13 @@ $('logs-dialog').addEventListener('click', (event) => {
 $('exit').addEventListener('click', async () => {
   if (state.busy && !confirm('退出会停止当前任务，并等待临时缓存清理。确定退出？')) return;
   closing = true;
+  stateSync.stop();
   try {
     await api('shutdown', {});
     $('closed-overlay').hidden = false;
   } catch (e) {
     closing = false;
+    stateSync.start();
     toast(e.message);
   }
 });
@@ -576,23 +587,18 @@ document
   .forEach((button) => button.addEventListener('click', () => addFocus(button.dataset.focus)));
 if (document.documentElement) setupWorkspace();
 
-async function poll() {
-  if (closing) return;
-  try {
-    renderState(await api('state'));
-    offlineNotified = false;
-  } catch (e) {
+const stateSync = createStateSync({
+  read: () => api('state'),
+  current: () => state,
+  apply: renderState,
+  disconnected(first) {
     $('app-version').textContent = '连接中断';
-    if (!offlineNotified) {
-      toast('工具连接已断开，请重新打开 ChatArchiveTool。');
-      offlineNotified = true;
-    }
+    if (first) toast('工具连接已断开，请重新打开 ChatArchiveTool。');
     $('start').disabled = true;
     $('status-badge').textContent = '已断开';
-  } finally {
-    if (!closing) setTimeout(poll, 700);
-  }
-}
+  },
+});
+document.addEventListener('visibilitychange', stateSync.visibilityChanged);
 const appConfig = api('config');
 (async () => {
   try {
@@ -613,10 +619,11 @@ const appConfig = api('config');
     $('token').placeholder = config.tokenDetected ? '已自动读取本机令牌；无需填写' : '请输入 QCE 访问令牌';
     state.wechatReady = config.wechatReady;
     updatePlatform();
-    updateMode();
+    setupSourcePicker(config);
+    if (typeof setupSupport === 'function') setupSupport(config);
     setupRoles(config);
     setupReportFlow(config);
-    await poll();
+    await stateSync.start();
     const openExport = setupExportRoutes(config);
     if (typeof setupOnboarding === 'function') setupOnboarding(config, openExport);
     if (typeof setupIntake === 'function') setupIntake();

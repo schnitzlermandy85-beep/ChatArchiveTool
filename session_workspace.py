@@ -1,13 +1,42 @@
 """Local session sources and opt-in resumptions for the desktop controller."""
 from collections import Counter
+import os
 from pathlib import Path
 import secrets
+import stat
 
 from core import Cancelled
 from local_sessions import LocalSessions
 from mac_sessions import ClientSessions
 from pending_report import PendingReport
 from report_flow import ExportReport
+
+
+class OutputUnavailable(ValueError):
+    code = 'output_unavailable'
+
+
+def _checked_output(raw):
+    """Reject a known unusable destination before consuming a reviewed selection.
+
+    No probe file is written. The actual save still handles disappearing media,
+    quota changes and permissions changing after the check.
+    """
+    try:
+        path = Path(raw).expanduser()
+        if path.is_absolute():
+            destination = path.resolve()
+            for parent in (destination, *destination.parents):
+                try:
+                    mode = parent.stat().st_mode
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISDIR(mode) and os.access(parent, os.W_OK | os.X_OK):
+                    return destination
+                break
+    except (OSError, ValueError, RuntimeError):
+        pass
+    raise OutputUnavailable('保存位置不可用。请点「更改位置」选择可写文件夹，已核对的选段会暂时保留。')
 
 
 def public_qq_sessions(sessions):
@@ -91,20 +120,42 @@ class SessionWorkspace:
                 self.clients.clear()
                 return {'ok':True}
             if route in ('sessions/status','sessions/request','sessions/list','sessions/read'):
-                return self.clients.query(route.split('/')[1],body,controller.stop)
+                result = self.clients.query(route.split('/')[1], body, controller.stop)
+                if route == 'sessions/read' and result['ok']:
+                    self._link_previous_report(controller, result)
+                return result
         raise ValueError('无效的会话操作。')
+
+    def _link_previous_report(self, controller, preview):
+        """Offer an exact repeat only for the current, successfully published job."""
+        flow = controller.flow
+        if (not flow or flow.phase != 'complete' or not flow.bookmark
+                or not self.clients.matches(preview['ticket'], flow.source_fingerprint)):
+            return
+        # A moved, edited or forgotten report must not block a fresh export.
+        try:
+            controller.history.resolve(flow.bookmark['id'])
+        except ValueError:
+            return
+        preview['matchingReport'] = {key: flow.bookmark[key] for key in ('id', 'label')}
 
     def _export(self, controller, body):
         # Never let a page supply messages, arbitrary sender identities or AI credentials.
         if (set(body) - {'ticket','output','selfIndex','groupChat','reportFlow'}
-                or not isinstance(body.get('output'),str) or not body['output'].strip()
-                or not Path(body['output']).expanduser().is_absolute()):
+                or not isinstance(body.get('output'),str) or not body['output'].strip()):
             raise ValueError('请核对会话与本机保存位置。')
         flow = ExportReport.from_payload(body.get('reportFlow'))
         if flow and not flow.include_groups:
             raise ValueError('请使用本机离线报告。')
+        with controller.lock:
+            if controller.state['busy']:
+                raise ValueError('当前任务尚未结束。')
+            self.clients.check_ticket(body.get('ticket'))
+        # Avoid holding the job lock while checking an external drive.
+        destination = _checked_output(body['output'])
+
         def job():
-            target, summary = selection.save(body['output'], controller.stop, controller.log)
+            target, summary = selection.save(destination, controller.stop, controller.log)
             with controller.lock:
                 controller.select_archive(target)
                 controller.state.update(status='complete',stage='已保存本次可见选段。',progress=100,
@@ -115,6 +166,8 @@ class SessionWorkspace:
             if controller.state['busy']:
                 raise ValueError('当前任务尚未结束。')
             selection = self.clients.take(body)
+            if flow:
+                flow.source_fingerprint = selection.fingerprint
             controller.flow = flow
             controller.launch('export',job)
         return {'ok':True}

@@ -17,6 +17,21 @@ function setupOnboarding(config, openExport) {
     ['确认自己，选个关系视角', '选好自己的名字，再点一张关系卡片，或从「全部关系」里选择。示例报告会沿用你的选择。'],
     ['先在本机生成一份报告', '在导出页选好关系，点「导出并生成报告」。确认身份后，点「打开关系报告」查看图表或保存 PDF。'],
   ];
+  if (config.macSessions) {
+    // Only the two explicit shortcuts touch the client. The animation is local
+    // HTML and uses no permissions, account names or real conversation list.
+    steps[0] = ['先选一段对话', '从下方选择微信或 QQ 会话，授权后核对窗口中可见的文字。没有记录也可以点「下一步」体验示例。'];
+    steps[2] = ['在本机生成报告', '核对时间、消息条数和身份后，确认生成离线报告。打开报告可查看图表，也能打印为 PDF。'];
+    $('tour-wechat').textContent = '选微信会话';
+    $('tour-export').textContent = '选 QQ 会话';
+    const scene = $('tour-source');
+    scene.querySelector('.tour-drawing').setAttribute('hidden', '');
+    scene.querySelector('.tour-window-demo').hidden = false;
+    scene.querySelector('.tour-file-row > svg use').setAttribute('href', '#i-chat');
+    $('tour-example-name').textContent = '小禾 · 示例';
+    scene.querySelector('.tour-read b').textContent = '选择会话';
+    $('tour-read-status').textContent = '已选择';
+  }
   let step = 0;
   let seen = config.onboardingSeen;
   let replaying = false;
@@ -135,7 +150,9 @@ function setupOnboarding(config, openExport) {
   for (const [id, source] of [['tour-export', 'QQ'], ['tour-wechat', 'WeChat']]) {
     $(id).addEventListener('click', () => {
       finish();
-      openExport(source);
+      if (!config.macSessions) return openExport(source);
+      showView('export');
+      window.sessionPanel.openWindow(source);
     });
   }
   $('tour-shots').addEventListener('click', () => {

@@ -1,0 +1,130 @@
+/* Source selection is independent of the form used for manual exports. */
+#source-picker, #source-editor { scroll-margin-top: 18px }
+#source-picker .card-heading { margin-bottom: 14px }
+#source-picker .card-heading .text-button, #source-back { min-height: 32px }
+#session-entries h2 { margin: 24px 0 15px }
+.client-options, .source-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+.window-choice, .source-tools button, #source-settings {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  line-height: 1.45;
+  border-radius: 12px;
+}
+.window-choice {
+  --choice: var(--accent);
+  background: var(--soft);
+  border: 1px solid transparent;
+  padding: 20px 17px;
+}
+#client-qq { background: #eaf3fc; --choice: #235e9f }
+[data-theme=dark] #client-qq { background: #1c3040; --choice: #8cc8ff }
+.window-choice .platform-icon { width: 39px; height: 39px; border-radius: 12px; font-size: 22px }
+.window-choice .platform-icon svg { width: 24px; height: 24px }
+.window-choice strong { font-size: 17px; color: var(--ink) }
+.window-choice small, #source-settings small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text);
+  font-size: 13px;
+}
+.window-choice > svg { margin-left: auto; color: var(--choice); width: 21px; height: 21px }
+.window-choice:enabled:hover { border-color: var(--choice) }
+#session-entries .field-hint { margin-top: 13px }
+.quick-start .intake-zone { padding: 18px; margin-bottom: 12px }
+.source-tools button {
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 8px;
+  min-height: 45px;
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-weight: 550;
+  font-size: 13px;
+}
+.source-tools button:only-child, .source-tools:has([hidden]) button:first-child { grid-column: 1 / -1 }
+.source-tools button svg { width: 17px; height: 17px; color: var(--accent) }
+.source-tools button:enabled:hover { background: var(--fill); border-color: var(--input) }
+#source-settings {
+  width: 100%;
+  margin-top: 22px;
+  padding-top: 17px;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+#source-settings small { color: var(--muted) }
+#source-settings svg { color: var(--muted); width: 16px }
+#source-settings:hover:enabled :is(strong,svg) { color: var(--accent) }
+.quick-start #export-footer:has(#stop[hidden]) { display: none }
+.quick-start #start { display: none }
+.quick-illustration {
+  background: var(--soft);
+  overflow: hidden;
+  border-radius: 12px;
+  margin-bottom: 19px;
+}
+.quick-illustration svg { display: block; margin: 0 auto; width: 100%; height: 137px; stroke: none }
+#quick-report ol { list-style: none; margin: 16px 0 18px; padding: 0; counter-reset: steps }
+#quick-report li { position: relative; counter-increment: steps; padding: 0 0 15px 34px }
+#quick-report li:last-child { padding-bottom: 0 }
+#quick-report li::before {
+  content: counter(steps);
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  background: var(--soft);
+  font: 650 12px system-ui;
+  color: var(--accent);
+}
+#quick-report li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  inset: 27px auto 4px 11px;
+  border-left: 1px solid var(--input);
+}
+#quick-report li p { margin-top: 3px; color: var(--muted); font-size: 13px }
+.quick-local {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+  color: var(--accent);
+  font-size: 12px;
+}
+.quick-local svg { width: 15px; height: 15px }
+@media (prefers-reduced-motion: no-preference) {
+  .window-choice, .source-tools button, .window-choice > svg { transition: border-color .15s, background .15s, transform .15s }
+  .window-choice:enabled:hover > svg { transform: translateX(3px) }
+}
+@media (max-width: 1150px) {
+  .window-choice { padding: 16px 12px; gap: 9px }
+  .window-choice .platform-icon { width: 33px; height: 33px; font-size: 19px }
+}
+@media (max-width: 800px) {
+  .quick-illustration { display: none }
+  #quick-report li { padding-bottom: 12px }
+  #source-picker .card-heading .text-button, #source-back { min-height: 40px }
+}
+@media (max-width: 520px) {
+  #source-picker .card-heading { margin-bottom: 7px }
+  .client-options, .source-tools { gap: 8px }
+  .window-choice { padding: 14px 12px; flex-wrap: wrap; align-content: flex-start; gap: 8px }
+  .window-choice > span:nth-child(2) { order: 1; width: 100% }
+  .window-choice strong { font-size: 16px }
+  .window-choice small { font-size: 12px }
+  #session-entries h2 { margin: 18px 0 12px }
+  .quick-start .intake-zone { padding: 13px 12px }
+  .source-tools button { font-size: 12px; gap: 6px; padding-inline: 4px }
+  #source-settings { margin-top: 17px; padding-top: 14px }
+  #source-settings small { font-size: 12px }
+}
+@media (max-width: 359px) {
+  .source-tools { grid-template-columns: 1fr }
+}

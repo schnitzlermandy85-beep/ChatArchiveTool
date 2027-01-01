@@ -219,6 +219,8 @@ def _signature(key, items):
 
 def _public(item, available=True):
     result = {**{key: item[key] for key in _PUBLIC}, "available": available}
+    if item.get("platform") in ("QQ", "WeChat"):
+        result["platform"] = item["platform"]
     if item.get("alias"):
         result["alias"] = item["alias"]
     return result
@@ -264,10 +266,16 @@ class ReportHistory:
         fingerprints, _, raw = _artifacts(folder)
         metadata = _metadata(report)
         try:
-            if _metadata(json.loads(raw)) != metadata:
+            published = json.loads(raw)
+            if _metadata(published) != metadata:
                 raise ValueError
         except (ValueError, RecursionError):
             raise ValueError(_UNAVAILABLE) from None
+        # Index only a known platform from the file we verified. Older bookmarks
+        # stay valid and never require opening every report just to search.
+        platform = _origin(published)["platform"]
+        if platform != "unknown":
+            metadata["platform"] = platform
         with _LOCK:
             items = self._load()
             item = {**metadata, "id": secrets.token_hex(16), "folder": str(folder), "files": fingerprints}

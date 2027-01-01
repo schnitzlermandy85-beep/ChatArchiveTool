@@ -156,6 +156,25 @@ class ReportHistoryTests(unittest.TestCase):
                                                      "start": expected, "end": expected})
                 self.assertEqual(self.history.compare(pair["id"], group["id"])["overlap"], result["overlap"])
 
+    def test_searchable_platform_is_optional_and_comes_from_the_published_report(self):
+        self.report["quality"] = {"platform": "WeChat", "extra": "PRIVATE_source"}
+        write_report(self.report, self.folder)
+        self.report["quality"]["platform"] = "QQ"
+        entry = self.history.record(self.folder, self.report)
+        self.assertEqual(entry["platform"], "WeChat")
+        self.history.rename(entry["id"], "冬季")
+        with patch("report_history._artifacts", side_effect=AssertionError("no bulk reads")):
+            fresh, = ReportHistory(self.store).entries()
+        self.assertEqual(fresh, {**entry, "alias": "冬季"})
+        self.assertNotIn("PRIVATE_", str(fresh))
+
+        # Prior v0.5 bookmarks have no platform. Never infer it from names.
+        prior = self.history._load()
+        prior[0].pop("platform")
+        self.history._save(prior)
+        self.assertNotIn("platform", self.history.entries()[0])
+        self.assertEqual(self.history.compare(entry["id"])["series"][0]["platform"], "WeChat")
+
     def test_daily_counts_nonempty_only_and_provenance_whitelist(self):
         self.report["quality"] = {"platform": "QQ", "historyCompleteness": "visible_messages_only"}
         self.report["stats"]["dailyCounts"].append({"date": "2026-01-01", "count": 0})
@@ -169,6 +188,8 @@ class ReportHistoryTests(unittest.TestCase):
         self.report["quality"] = {"platform": "PRIVATE_platform", "historyCompleteness": "PRIVATE_source"}
         self.report["stats"].pop("dailyCounts")
         pair = self.publish()
+        self.assertNotIn("platform", pair)
+        self.assertNotIn("platform", self.history.entries()[0])
         one, = self.history.compare(pair["id"])["series"]
         self.assertEqual((one["platform"], one["historyCompleteness"]), ("unknown", "unknown"))
         self.assertNotIn("PRIVATE_", str(one))

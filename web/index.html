@@ -14,9 +14,14 @@
     <link rel="stylesheet" href="/intake.css" />
     <link rel="stylesheet" href="/history.css" />
     <link rel="stylesheet" href="/evidence.css" />
+    <link rel="stylesheet" href="/sources.css" />
+    <link rel="stylesheet" href="/support.css" />
     <link rel="stylesheet" href="/sessions.css" />
     <link rel="stylesheet" href="/qq-sessions.css" />
+    <script src="/connection.js" defer></script>
     <script src="/qq-sessions.js" defer></script>
+    <script src="/session-list.js" defer></script>
+    <script src="/pending.js" defer></script>
     <script src="/sessions.js" defer></script>
     <script src="/history.js" defer></script>
     <script src="/evidence.js" defer></script>
@@ -28,6 +33,7 @@
     <script src="/import.js" defer></script>
     <script src="/roles.js" defer></script>
     <script src="/onboarding.js" defer></script>
+    <script src="/support.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/screenshots.js" defer></script>
   </head>
@@ -214,21 +220,52 @@
               <button type="button" class="button secondary small" id="pending-restore">继续分析</button>
               <button type="button" class="text-button" id="pending-clear">移除待办</button>
             </aside>
-            <section class="card source-card">
+            <section id="source-picker" class="card" aria-labelledby="source-title">
               <div class="card-heading">
-                <h2>
-                  <span class="step-number">1</span>
-                  选择来源
-                </h2>
-                <span id="source-badge" class="sr-only">QQ</span>
+                <h2 id="source-title">选择聊天来源</h2>
                 <button type="button" id="export-guide" class="text-button" aria-haspopup="dialog">怎么导出？</button>
               </div>
+              <div id="session-entries" hidden>
+                <div class="client-options">
+                  <button type="button" id="client-wechat" class="window-choice" aria-haspopup="dialog">
+                    <span class="platform-icon wechat"><svg aria-hidden="true"><use href="#i-chat" /></svg></span>
+                    <span><strong>微信</strong><small>从窗口选会话</small></span>
+                    <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+                  </button>
+                  <button type="button" id="client-qq" class="window-choice" aria-haspopup="dialog">
+                    <span class="platform-icon qq" aria-hidden="true">Q</span>
+                    <span><strong>QQ</strong><small>从窗口选会话</small></span>
+                    <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+                  </button>
+                </div>
+                <p class="field-hint">请保持客户端窗口打开。选中会话会切换对话，只读取可核对的可见文字。</p>
+                <h2>已有聊天记录</h2>
+              </div>
               <button type="button" id="intake-start" class="intake-zone" aria-describedby="intake-state">
-                <svg aria-hidden="true"><use href="#i-folder" /></svg>
+                <svg aria-hidden="true"><use href="#i-demo" /></svg>
                 <span><strong>打开或拖入聊天文件</strong><small>自动识别 QQ、微信 · JSON、JSONL、TXT、ZIP</small></span>
                 <svg aria-hidden="true"><use href="#i-arrow" /></svg>
               </button>
               <p id="intake-state" class="field-hint" role="status" hidden></p>
+              <div class="source-tools">
+                <button type="button" id="folder-list" aria-haspopup="dialog">
+                  <svg aria-hidden="true"><use href="#i-folder" /></svg>从导出目录选会话
+                </button>
+                <button type="button" id="picker-shots" hidden>
+                  <svg aria-hidden="true"><use href="#i-image" /></svg>识别聊天截图
+                </button>
+              </div>
+              <button type="button" id="source-settings" aria-expanded="false" aria-controls="source-editor" hidden>
+                <span><strong>其他导出方式</strong><small>QQ 导出服务、微信官方传输与手动设置</small></span>
+                <svg aria-hidden="true"><use href="#i-chevron" /></svg>
+              </button>
+            </section>
+            <section id="source-editor" class="card source-card" aria-labelledby="editor-title">
+              <div class="card-heading">
+                <h2 id="editor-title"><span class="step-number">1</span>导出设置</h2>
+                <span id="source-badge" class="sr-only">QQ</span>
+                <button type="button" id="source-back" class="text-button" hidden>返回快捷选择</button>
+              </div>
               <div class="platforms" role="group" aria-label="聊天平台">
                 <button type="button" class="platform selected" data-platform="QQ" aria-pressed="true">
                   <span class="platform-icon qq">Q</span>
@@ -241,14 +278,6 @@
                   </span>
                   微信
                   <svg class="selection-check"><use href="#i-check" /></svg>
-                </button>
-              </div>
-              <div class="session-entries" id="session-entries">
-                <button type="button" id="client-list" aria-haspopup="dialog" hidden>
-                  <svg><use href="#i-chat" /></svg><span id="client-title">从当前窗口选会话</span>
-                </button>
-                <button type="button" id="folder-list" aria-haspopup="dialog">
-                  <svg><use href="#i-folder" /></svg>从导出目录选会话
                 </button>
               </div>
               <details id="wechat-native-guide" class="connection-guide" hidden>
@@ -688,6 +717,38 @@
             </section>
           </form>
           <aside id="export-result-column" class="result-column">
+            <section id="quick-report" class="card" aria-labelledby="quick-report-title" hidden>
+              <div class="quick-illustration" aria-hidden="true">
+                <svg viewBox="0 0 284 142" focusable="false" stroke="none">
+                  <ellipse cx="143" cy="127" rx="95" ry="6" fill="#306c5c" opacity=".10"/>
+                  <rect x="79" y="16" width="126" height="109" rx="10" fill="#76bca8" transform="rotate(-8 142 70)"/>
+                  <rect x="83" y="12" width="126" height="113" rx="10" fill="#fffefa" stroke="#a6cabc"/>
+                  <path d="M97 28h46m-46 8h30" stroke="#7cb5a5" stroke-width="4"/>
+                  <path d="M99 86h93M99 66h93M99 46h93" stroke="#d9eae2" stroke-width="1.2"/>
+                  <path d="M99 80Q113 79 121 66T147 68T173 58T192 49V86H99Z" fill="#c7e8dd"/>
+                  <path d="M99 80Q113 79 121 66T147 68T173 58T192 49" stroke="#27816d" stroke-width="3"/>
+                  <circle cx="190" cy="49" r="4.5" fill="#eea450" stroke="#fffefa" stroke-width="2"/>
+                  <path d="M101 98h78m-78 8h53" stroke="#d1e0db" stroke-width="4"/>
+                  <g transform="translate(67 81) rotate(-7)">
+                    <rect x="-25" y="-25" width="53" height="53" rx="11" fill="#fff" stroke="#b9d4ca" stroke-width="1.3"/>
+                    <circle r="15" cx="1" cy="1" stroke="#82c6b1" stroke-width="7"/>
+                    <path d="M1 -14A15 15 0 0 1 15 7" stroke="#efa65d" stroke-width="7" stroke-linecap="butt"/>
+                  </g>
+                  <g transform="translate(198 82) rotate(6)">
+                    <path d="M0 0h37q8 0 8 8v14q0 8-8 8h-21L5 39v-9H0q-8 0-8-8V8q0-8 8-8" fill="#277c69"/>
+                    <path d="M7 15h.5m10 0h.5m10 0h.5" stroke="#fff" stroke-width="4"/>
+                  </g>
+                  <path d="m52 25 3 8 8 3-8 3-3 8-3-8-8-3 8-3Zm179 1 2 5 5 2-5 2-2 5-2-5-5-2 5-2Z" fill="#efa65d"/>
+                </svg>
+              </div>
+              <h2 id="quick-report-title">从会话到离线报告</h2>
+              <ol>
+                <li><strong>选择会话</strong><p>从窗口读取片段，或导入已有记录。</p></li>
+                <li><strong>核对范围和身份</strong><p>私聊选择本人和关系，群聊单独确认。</p></li>
+                <li><strong>生成报告</strong><p>查看互动节奏和图表，或打印为 PDF。</p></li>
+              </ol>
+              <p class="quick-local"><svg aria-hidden="true"><use href="#i-lock" /></svg>离线分析在本机完成，无需 API 密钥</p>
+            </section>
             <section class="card result-card" id="flow-card">
               <div class="result-top">
                 <h2>本次任务</h2>
@@ -829,7 +890,7 @@
                 </div>
               </div>
             </section>
-            <div class="aside-note">
+            <div class="aside-note" id="export-media-note">
               <svg><use href="#i-lock" /></svg>
               <p>
                 语音在本机识别。
@@ -1321,11 +1382,15 @@
             <div>
               <p class="eyebrow">从这里开始</p>
               <h2>一步一步，把聊天保存下来。</h2>
-              <p>导出和本地分析不需要 API。遇到不懂的词，可以在下面搜索；所有步骤都从“点哪里”开始。</p>
-              <button type="button" id="tour-replay" class="button secondary small" aria-haspopup="dialog">
-                <svg><use href="#i-refresh" /></svg>
-                重看新手教程
-              </button>
+              <p>可以先用合成记录练习。导出和本地分析不需要 API 密钥。</p>
+              <div class="support-actions">
+                <button type="button" id="tour-replay" class="button secondary small" aria-haspopup="dialog">
+                  <svg><use href="#i-refresh" /></svg>重看新手教程
+                </button>
+                <button type="button" id="support-open" class="button secondary small" aria-haspopup="dialog">
+                  <svg aria-hidden="true"><use href="#i-lock" /></svg>查看排查摘要
+                </button>
+              </div>
             </div>
             <label class="label" for="help-search">搜索帮助</label>
             <input id="help-search" type="search" placeholder="例如：密码、QQ、API、保存位置" autocomplete="off" />
@@ -1347,15 +1412,15 @@
               <span class="help-number">01 / 开始</span>
               <h2>第一次使用，先做什么？</h2>
               <ol>
-                <li>在“聊天导出”选择 QQ 或微信。电脑上要有你自己的聊天记录；手机历史消息不会自动全部出现在电脑。</li>
+                <li>打开“聊天导出”。手头有文件时直接拖入，或点“从导出目录选会话”。同名记录可按批次、大小、条数和文件修改时间区分。</li>
                 <li>
-                  Mac 可点“从微信窗口选会话”或“从 QQ 窗口选会话”，打开客户端并按需允许辅助功能。点会话会切换窗口，核对范围和身份后就能生成本次可见选段的离线报告。
+                  在 Mac 上，先登录客户端，保持主窗口可见。点首页的“微信”或“QQ”，按需允许辅助功能。选中会话会切换客户端对话，只读取本次可核对的可见文字。核对时间、本人或群聊身份后，确认生成离线报告。
                 </li>
                 <li>
-                  想分析更多消息时，QQ 可以连接本机导出服务。已有文件可直接拖入，或点“从导出目录选会话”。手机微信迁移到电脑的记录由微信管理。
+                  搜索框可用空格组合关键词。只有一项匹配时按回车选中，多项时用方向键选择。按 Esc 可清除筛选。点“返回列表”可换人，原来的选段不会保存。
                 </li>
-                <li>选择好友或填写好友备注，再选择日期和保存位置。第一次建议先导出几天，确认结果。</li>
-                <li>在“本次任务”选关系视角，点“导出并生成报告”或“整合并生成报告”。只想留存记录时选“仅保存档案”。</li>
+                <li>需要更多记录时，可以导入文件或连接本机 QQ 导出服务。Mac 的服务设置在“其他导出方式”里。微信官方传输的记录由微信管理。</li>
+                <li>手动导出时，在“本次任务”里选关系视角和“导出并生成报告”。只想留存记录时选“仅保存档案”。</li>
                 <li>如果出现“哪位是你？”，点本人昵称即可继续。完成后点“打开关系报告”，可打印为 PDF。点“换个视角”可直接复用本次档案。</li>
               </ol>
               <div class="help-actions">
@@ -1564,7 +1629,7 @@
                 </li>
                 <li>档案保存后可另存 TXT 方便阅读，或另存 CSV 用表格软件查看。两者都包含原文和昵称，不会复制附件。</li>
                 <li>“关系分析”可重新读取已保存的私聊和群聊档案，无需再次连接。双人报告的“回看依据”只在本次任务有效。</li>
-                <li>在“历史报告”中选择另一份报告，逐月查看消息量与私聊的情感表达。缺少的月份不补零。清空索引会保留原报告。</li>
+                <li>在“历史报告”用别名、日期、角色或平台搜索，例如“QQ 离线 上级”。旧报告可能缺少平台标记。选择另一份报告可逐月对比，缺少的月份不补零。清空索引会保留原报告。</li>
               </ol>
               <p>
                 Mac 默认数据位于当前用户的“资源库 → Application Support → ChatArchiveTool”，导出放在其 exports
@@ -1678,12 +1743,25 @@
               <text x="18" y="47" text-anchor="middle" fill="#573915" font-size="13" font-weight="700">JSON</text>
             </g>
           </svg>
+          <div class="tour-window-demo" hidden>
+            <div class="tour-window-search"><svg><use href="#i-search" /></svg>搜索会话</div>
+            <div class="tour-window-name">
+              <span>禾</span>
+              <strong>小禾</strong>
+              <small>私聊</small>
+            </div>
+            <div class="tour-window-name">
+              <span>读</span>
+              <strong>读书分享会</strong>
+              <small>群聊</small>
+            </div>
+          </div>
           <div class="tour-file-row">
             <svg><use href="#i-demo" /></svg>
-            <span>示例对话.jsonl</span>
+            <span id="tour-example-name">示例对话.jsonl</span>
             <span class="tour-read">
               <b>读取档案</b>
-              <b class="tour-loaded"><svg><use href="#i-check" /></svg>已读取</b>
+              <b class="tour-loaded"><svg><use href="#i-check" /></svg><span id="tour-read-status">已读取</span></b>
               <svg class="tour-pointer" viewBox="0 0 26 30">
                 <path d="M3 2 24 17l-10 1-5 9Z" stroke="white" fill="#153d37" stroke-width="2.2" />
               </svg>
@@ -1780,6 +1858,24 @@
         <button type="button" id="close-logs" class="close-dialog" aria-label="关闭处理记录">×</button>
       </div>
       <div id="log-list" class="log-list"><p class="logs-empty">开始导出后，处理记录会显示在这里。</p></div>
+      <div class="support-from-logs">
+        <span>处理记录可能含有本机路径。反馈问题时可先核对排查摘要。</span>
+        <button type="button" id="support-logs" class="text-button" aria-haspopup="dialog">查看排查摘要</button>
+      </div>
+    </dialog>
+    <dialog id="support-dialog" aria-labelledby="support-title" aria-describedby="support-privacy">
+      <header class="dialog-heading">
+        <h2 id="support-title">本机排查摘要</h2>
+        <button type="button" id="support-close" class="close-dialog" aria-label="关闭排查摘要" autofocus>×</button>
+      </header>
+      <p id="support-privacy">以下是复制时的全部内容。摘要不含聊天、昵称、路径、密钥和处理记录。请核对后自行决定是否分享。</p>
+      <textarea id="support-preview" aria-label="将复制的排查摘要" rows="8" spellcheck="false" readonly></textarea>
+      <p id="support-tip" hidden></p>
+      <footer>
+        <span id="support-status" role="status"></span>
+        <button type="button" id="support-refresh" class="button secondary small">更新摘要</button>
+        <button type="button" id="support-copy" class="button primary small">复制摘要</button>
+      </footer>
     </dialog>
     <div id="toast" role="status" class="toast" hidden></div>
     <div id="closed-overlay" class="closed-overlay" hidden>
@@ -1798,18 +1894,37 @@
       </header>
       <p id="sessions-note" role="status" hidden></p>
       <section id="sessions-choices" hidden>
-        <input type="search" id="sessions-search" placeholder="搜索会话名、平台或群聊" aria-label="搜索会话" autocomplete="off" />
+        <div class="session-search">
+          <svg aria-hidden="true"><use href="#i-search" /></svg>
+          <input type="search" id="sessions-search" aria-label="搜索会话" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="session-filter" role="group" aria-label="筛选会话类型">
+          <button type="button" data-kind-filter="" aria-pressed="true">全部</button>
+          <button type="button" data-kind-filter="私聊" aria-pressed="false">私聊</button>
+          <button type="button" data-kind-filter="群聊" aria-pressed="false">群聊</button>
+          <button type="button" data-kind-filter="待确认" aria-pressed="false">待确认</button>
+        </div>
         <div id="sessions-items"></div>
-        <p class="field-hint" id="sessions-count"></p>
+        <p class="field-hint" id="sessions-count" role="status"></p>
+        <button type="button" class="text-button" id="sessions-reset" hidden>清除筛选</button>
       </section>
       <section id="sessions-review" hidden>
         <div class="sessions-review-heading">
-          <h3 id="sessions-contact"></h3>
+          <h3 id="sessions-contact" tabindex="-1" aria-describedby="sessions-range sessions-coverage"></h3>
           <button type="button" id="sessions-back" class="text-button" aria-controls="sessions-choices">
             <svg aria-hidden="true"><use href="#i-arrow" /></svg>返回列表
           </button>
         </div>
-        <p id="sessions-coverage" class="field-hint"></p>
+        <div class="session-range">
+          <p id="sessions-range"></p>
+          <p id="sessions-coverage" class="field-hint"></p>
+        </div>
+        <aside id="sessions-repeat" hidden>
+          <p id="sessions-existing" role="status"></p>
+          <button type="button" class="text-button" id="sessions-open-previous">
+            打开已有报告 <svg aria-hidden="true"><use href="#i-export" /></svg>
+          </button>
+        </aside>
         <div id="sessions-identify">
           <label for="sessions-self" class="label">哪位是你？</label>
           <select id="sessions-self"></select>

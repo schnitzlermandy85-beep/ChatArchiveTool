@@ -62,6 +62,7 @@ function setupIntake() {
         return await inspectAnalysisArchive();
       }
       showView('export');
+      sourcePicker?.edit();
       platform = ['QQ','WeChat'].includes(info.platform) ? info.platform : platform;
       mode = 'import';
       updatePlatform();
@@ -91,8 +92,8 @@ function setupIntake() {
   launch.addEventListener('click', async () => {
     if (workspaceBusy() || accepting) return;
     try {
-      const result = await api('browse', {kind:'file',category:'messages'});
-      if (result.path) await accept(result.path, true);
+      const path = await pickExportPath('file', 'messages');
+      if (path) await accept(path, true);
     } catch (error) { toast(error.message); }
   });
   $('source').addEventListener('input', () => message(''));

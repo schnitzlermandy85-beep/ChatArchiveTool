@@ -1,4 +1,5 @@
 """Real local HTTP and report writers, with a synthetic macOS window helper."""
+import datetime as dt
 import json
 from pathlib import Path
 import unittest
@@ -137,6 +138,11 @@ class ClientSessionTests(unittest.TestCase):
         preview = self.authorize_and_read('QQ')
         self.assertTrue(preview['group'])
         self.assertEqual(preview['participants'], [])
+        self.assertEqual(preview['coverage'], {
+            'start': dt.datetime.fromisoformat(self.rows[0]['time']).astimezone().strftime('%Y-%m-%d %H:%M:%S'),
+            'end': dt.datetime.fromisoformat(self.rows[2]['time']).astimezone().strftime('%Y-%m-%d %H:%M:%S'),
+            'precision': 'second',
+        })
         self.assert_private(str(preview))
         for choice in ({}, {'groupChat': False}, {'selfIndex': 0}, {'groupChat': True, 'selfIndex': 1}):
             with self.subTest(choice=choice):
@@ -147,6 +153,53 @@ class ClientSessionTests(unittest.TestCase):
         self.assertEqual(report['relationship'], 'group')
         self.assertEqual(report['stats']['memberCount'], 2)
         self.assertEqual(report['stats']['replyCount'], 0)
+
+    def test_coverage_matches_saved_local_range_despite_order_and_timezones(self):
+        # The latest wall clock is the earliest instant and vice versa.
+        # Only the middle row lacks seconds, which affects both endpoints.
+        late = dict(self.rows[0], time='2026-10-07T23:22:17-08:00', timePrecision='second')
+        early = dict(self.rows[1], time='2026-10-08T14:19:23+08:00', timePrecision='second')
+        middle = dict(self.rows[2], time='2026-10-08T10:46:00+04:00', timePrecision='minute')
+        self.rows = [late, early, middle, self.rows[-1]]
+        preview = self.read(self.listed('WeChat'))
+        start = dt.datetime(2026, 10, 8, 6, 19, 23, tzinfo=dt.timezone.utc).astimezone()
+        end = dt.datetime(2026, 10, 8, 7, 22, 17, tzinfo=dt.timezone.utc).astimezone()
+        self.assertEqual(preview['coverage'], {
+            'start': start.strftime('%Y-%m-%d %H:%M'), 'end': end.strftime('%Y-%m-%d %H:%M'),
+            'precision': 'minute',
+        })
+        # Reordering must not change which participant the user chose.
+        self_index = next(i for i, p in enumerate(preview['participants']) if p['name'] == '合成小乙')
+        self.rows = [early, middle, late]
+        state, report = self.export('WeChat', self.export_body(preview, selfIndex=self_index))
+        self.assertEqual(report['stats']['senderCounts'], {'P1': 1, 'P2': 2})
+        manifest = json.loads((Path(state['analysisArchive']) / 'manifest.json').read_bytes())
+        self.assertEqual((manifest['firstTime'], manifest['lastTime']), (start.isoformat(), end.isoformat()))
+        self.assertEqual(manifest['timestampPrecision'], preview['coverage']['precision'])
+
+    def test_single_visible_group_row_ignores_invalid_times_senders_and_content(self):
+        choice = self.listed('QQ')
+        valid = self.rows[2]
+        invalid = dict(valid, sender='应跳过的发言人', text='不可回传的正文', timePrecision='minute')
+        bad_rows = [
+            dict(invalid, time='2019-12-31T23:59:00'),  # no offset
+            dict(invalid, time='2000-01-01T00:00:00+00:00', sender=''),
+            dict(invalid, time='2099-01-01T00:00:00+00:00', text=' '),
+            dict(invalid, time='2040-01-01T00:00:00+00:00', timePrecision='day'),
+            dict(invalid, time='2026-02-29T00:00:00+00:00'),
+        ]
+        self.helper.return_value = dict(ok=True, name=self.title, scope='visible',
+                                        messages=[*bad_rows, valid], skipped=2)
+        preview = self.post('sessions/read', choice)
+        expected = dt.datetime.fromisoformat(valid['time']).astimezone().strftime('%Y-%m-%d %H:%M:%S')
+        self.assertEqual(preview['coverage'], {'start': expected, 'end': expected, 'precision': 'second'})
+        self.assertEqual((preview['count'], preview['skipped'], preview['memberCount']), (1, len(bad_rows) + 2, 1))
+        self.assertEqual(preview['participants'], [])
+        for marker in (valid['sender'], valid['text'], invalid['sender'], invalid['text']):
+            self.assertNotIn(marker, str(preview))
+        self.helper.return_value['messages'] = bad_rows
+        self.assertNotIn('coverage', self.post('sessions/read', choice, 400))
+        self.assertFalse(self.output.exists())
 
     def test_authentication_stale_handles_and_wrong_platform_never_read_a_window(self):
         for action in ('status', 'request', 'list', 'read', 'export', 'clear'):
@@ -177,7 +230,7 @@ class ClientSessionTests(unittest.TestCase):
         old = {'ticket': first['ticket']}
         self.helper.reset_mock()
         self.assertEqual(self.post('sessions/discard', old), {'ok': True})
-        self.post('sessions/discard', old, 400)
+        self.assertEqual(self.post('sessions/discard', old), {'ok': True})
         self.post('sessions/export', self.export_body(first, selfIndex=1), 400)
         self.helper.assert_not_called()
         self.assertEqual(self.history(), [])
@@ -188,10 +241,15 @@ class ClientSessionTests(unittest.TestCase):
         ticket = {'ticket': current['ticket']}
         self.helper.reset_mock()
         self.post('sessions/discard', ticket, 403, authenticated=False)
-        for payload in (old, {}, {'ticket': ''}, {'ticket': None}, {'ticket': []},
-                        {'id': current['ticket']}, dict(ticket, platform='WeChat')):
+        self.assertEqual(self.post('sessions/discard', old), {'ok': True})
+        for payload in ({}, {'id': current['ticket']}, dict(ticket, platform='WeChat')):
             with self.subTest(payload=payload):
                 self.post('sessions/discard', payload, 400)
+        for value in ('', None, [], {}, False, 1, 'a' * 26, 'a' * 28, '汉' * 27,
+                      'a' * 26 + '/', current['ticket'] + '\n', self.native_id):
+            with self.subTest(value=value):
+                failure = self.post('sessions/discard', {'ticket': value}, 400)
+                self.assertEqual(failure['error'], '选段凭证无效，请刷新并重新选择。')
         self.helper.assert_not_called()
         self.export('WeChat', self.export_body(current, selfIndex=1))
 
@@ -238,12 +296,34 @@ class ClientSessionTests(unittest.TestCase):
             preview = self.read(current)
             self.helper.reset_mock()
             clock.monotonic.return_value += mac_sessions.TTL + 1
-            self.post('sessions/discard', {'ticket': preview['ticket']}, 400)
-            self.post('sessions/export', self.export_body(preview, groupChat=True), 400)
-            self.post('sessions/read', current, 400)
+            ticket = {'ticket': preview['ticket']}
+            self.assertEqual(self.post('sessions/discard', ticket), {'ok': True})
+            export = self.post('sessions/export', self.export_body(preview, groupChat=True), 400)
+            self.assertEqual(export['error'], mac_sessions.EXPIRED)
+            self.assertEqual(export['code'], 'session_expired')
+            self.assertEqual(self.post('sessions/read', current, 400),
+                             {'error': mac_sessions.EXPIRED, 'code': 'session_expired'})
             self.helper.assert_not_called()
         self.assertFalse(self.output.exists())
         self.assertEqual(self.history(), [])
+
+    def test_expired_export_then_back_cannot_discard_a_refreshed_preview(self):
+        with patch('mac_sessions.time') as clock:
+            clock.monotonic.return_value = 100
+            expired = self.read(self.listed('WeChat'))
+            clock.monotonic.return_value += mac_sessions.TTL
+            self.helper.reset_mock()
+            rejected = self.post('sessions/export', self.export_body(expired, selfIndex=1), 400)
+            self.assertEqual(rejected['error'], mac_sessions.EXPIRED)
+            ticket = {'ticket': expired['ticket']}
+            self.assertEqual(self.post('sessions/discard', ticket), {'ok': True})
+            self.helper.assert_not_called()
+            fresh = self.read(self.listed('WeChat'))
+            self.helper.reset_mock()
+            self.assertEqual(self.post('sessions/discard', ticket), {'ok': True})
+            self.post('sessions/export', self.export_body(expired, selfIndex=1), 400)
+            self.helper.assert_not_called()
+            self.export('WeChat', self.export_body(fresh, selfIndex=1))
 
     def test_permission_failure_and_changed_window_are_recoverable(self):
         self.helper.return_value = dict(ok=False, code='permission', error='需要授权')

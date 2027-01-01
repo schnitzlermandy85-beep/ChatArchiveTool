@@ -27,9 +27,10 @@ async function fetch(url,opt){const path=url.replace('/api/','');const body=opt.
  else if(path==='analysis/start'){serverState={...serverState,operation:'analyze',status:'complete',analysisResult:true,analysisSummary:{mode:body.mode,relationshipLabel:'朋友',messageCount:120}};data={ok:true};}
  return{ok,json:async()=>data};}
 const context=vm.createContext({document,fetch,Option:function(t,v){return Object.assign(new Element(),{textContent:t,value:v});},URL,window:{open(){}},confirm:()=>true,setTimeout:()=>1,clearTimeout(){},console});
-for(const script of ['workspace','analysis','export','import','roles','flow','qq-sessions','app']) vm.runInContext(fs.readFileSync(base+'web/'+script+'.js','utf8'),context);
+for(const script of ['connection','workspace','analysis','export','import','roles','flow','qq-sessions','app']) vm.runInContext(fs.readFileSync(base+'web/'+script+'.js','utf8'),context);
 const run=source=>vm.runInContext(source,context);
 (async()=>{await new Promise(r=>setImmediate(r));
+ await require('./state_sync_checks.cjs')(run('createStateSync'));
  run("showView('help')");assert(!elements['help-view'].hidden);assert(elements['export-view'].hidden);assert(elements['analysis-view'].hidden);
  run("openHelp('api')");assert.strictEqual(run('activeView'),'help');assert(html.includes('导出和本地分析不需要 API'));
  serverState={...serverState,status:'connected',sessionsRevision:1,sessions:[{index:0,key:'test-session',kind:'私聊',name:'示例会话'}]};

@@ -90,6 +90,37 @@ struct WindowSmoke {
         awaitCondition("initial load") { pane.view.title?.contains("ChatArchive") == true && !pane.view.isLoading }
         precondition(pane.view.url == home)
         waitForElement("dialog#onboarding[open]")
+        let scenario = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "demo"
+        if scenario == "WeChat" || scenario == "QQ" {
+            // Only the OS chat reader is simulated. Use the same controls,
+            // HTTP service, report writer and WebKit handoff as the app.
+            func click(_ selector: String) {
+                waitForElement(selector)
+                pane.view.evaluateJavaScript("document.querySelector('\(selector)').click()")
+            }
+            let group = scenario == "QQ"
+            click(group ? "#tour-export" : "#tour-wechat")
+            click(group ? "#sessions-items button:nth-child(2):enabled" : "#sessions-items button:first-child:enabled")
+            waitForElement("#sessions-start:disabled")
+            if group {
+                click("#sessions-group:enabled")
+            } else {
+                waitForElement("#sessions-self:enabled")
+                pane.view.evaluateJavaScript("""
+                    const selfMenu = document.getElementById('sessions-self');
+                    selfMenu.value = '0';
+                    selfMenu.dispatchEvent(new Event('change', {bubbles:true}));
+                    """)
+            }
+            click("#sessions-start:enabled")
+            click("#flow-open:enabled")
+            awaitCondition("selected report handoff") { !launched.isEmpty }
+            let prefix = home.absoluteString + "#open-history-"
+            precondition(launched.count == 1 && launched[0].absoluteString.hasPrefix(prefix))
+            precondition(launched[0].absoluteString.count > prefix.count)
+            print("PASS: macOS WebKit, synthetic \(scenario), visible selection, confirmed identity, offline report, history handoff")
+            return
+        }
         for _ in 0..<2 {
             waitForElement("#onboarding[open] #tour-next:enabled")
             pane.view.evaluateJavaScript("document.getElementById('tour-next').click()")

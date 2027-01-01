@@ -146,9 +146,9 @@ enum SessionTool {
         }
 
         if command == "list" {
-            let entries = try snapshot().entries
-            guard !entries.isEmpty else { throw SessionFailure.unavailable }
-            return ["ok": true, "sessions": entries.map(\.summary)]
+            let active = try snapshot()
+            guard !active.entries.isEmpty || active.omittedNames > 0 else { throw SessionFailure.unavailable }
+            return ["ok": true, "sessions": active.entries.map(\.summary), "omittedNames": active.omittedNames]
         }
         return try SessionWindow.read(args[2], snapshot: snapshot)
     }

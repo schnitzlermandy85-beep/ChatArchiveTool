@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import codecs
 from contextlib import closing
+from datetime import datetime
+from itertools import groupby
 import json
 import os
 from pathlib import Path
 import secrets
 import threading
+from typing import NamedTuple
+import unicodedata
 import zipfile
 import zlib
 
@@ -37,9 +41,16 @@ def _check(stop):
         raise Cancelled('已停止扫描导出目录')
 
 
+class _Stamp(NamedTuple):
+    identity: tuple[int, int]
+    size: int
+    mtime_ns: int
+    ctime_ns: int
+
+
 def _stamp(path):
     info = path.stat(follow_symlinks=False)
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return _Stamp((info.st_dev, info.st_ino), info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _local(path):
@@ -118,7 +129,7 @@ def _display_name(data, path):
         fallback = path.parent.name
     for value in (data.get('chat_name'), info.get('name'), info.get('peerName'), fallback):
         if isinstance(value, str):
-            name = ' '.join(''.join(c for c in value if c.isprintable()).split())
+            name = ' '.join(''.join(c for c in value if c.isprintable() or c.isspace()).split())
             if name and '/' not in name and '\\' not in name:
                 return name[:80]
     return '未命名会话'
@@ -151,6 +162,38 @@ def _row(source, data, observed_count):
     return {'id': secrets.token_urlsafe(16), 'name': _display_name(data, path),
             'kind': chat, 'platform': source['platform'], 'sourceKind': kind,
             'format': label + suffix, 'count': count if type(count) is int and count >= 0 else None}
+
+
+def _label_batches(rows, items, files):
+    """Distinguish colliding display names without publishing path fragments.
+
+    The ordinal only distinguishes sources in this listing. A matching name,
+    timestamp or file size says nothing about whether the messages overlap.
+    """
+    def name_key(row):
+        return unicodedata.normalize('NFKC', row['name']).casefold()
+
+    # Use the private path as a deterministic tie-breaker. Random IDs change
+    # on every scan, and different exports can have identical size and mtime.
+    rows.sort(key=lambda row: (name_key(row), row['platform'], items[row['id']][0]['path']))
+    for _, matches in groupby(rows, name_key):
+        group = list(matches)
+        if len(group) < 2:
+            continue
+        for index, row in enumerate(group, 1):
+            row.update(batchLabel=f'批次 {index:02d}', duplicateCount=len(group))
+            _, stamps = items[row['id']]
+            # Reuse the same snapshot checked on selection. Exclude directory
+            # metadata, unrelated files and external media from bundle totals.
+            parts = [stamp for path, stamp in stamps.items() if path in files]
+            if parts:
+                row['sizeBytes'] = sum(part.size for part in parts)
+                seconds = max(part.mtime_ns for part in parts) // 1_000_000_000
+                try:
+                    row['modifiedAt'] = datetime.fromtimestamp(seconds).isoformat(' ', timespec='minutes')
+                except (OSError, OverflowError, ValueError):
+                    # A filesystem may preserve dates outside the local OS range.
+                    row['modifiedAt'] = ''
 
 
 def _batches(folder, files, stop):
@@ -204,7 +247,7 @@ def _inspect(path, before, files, covered, intake, stop):
             covered.add(rows)
             watched.append(rows)
             target = path.parent
-    elif suffix in {'.txt', '.jsonl'} and before[2] <= _PREVIEW:
+    elif suffix in {'.txt', '.jsonl'} and before.size <= _PREVIEW:
         text = _prefix(path, _PREVIEW).decode('utf-8-sig').replace('\r\n', '\n')
         if suffix == '.txt':
             count = sum(1 for _ in HEADER.finditer(text))
@@ -220,7 +263,7 @@ def _inspect(path, before, files, covered, intake, stop):
         stamps[dependency] = _stamp(_local(dependency))
     if stamps[path] != before:
         raise ValueError(_EXPIRED)
-    if 'chunked' in data and sum(stamps[p][2] for p in parts) > MAX_ARCHIVE_BYTES:
+    if 'chunked' in data and sum(stamps[p].size for p in parts) > MAX_ARCHIVE_BYTES:
         raise ValueError('消息分块过大')
     source = intake.inspect(target)
     if source['kind'] == 'unknown' or (path.is_dir() and source['kind'] != 'wechat-native'):
@@ -284,10 +327,10 @@ class LocalSessions:
                 attempted += 1
                 try:
                     info = _stamp(_local(path))
-                    if info[:2] in seen:
+                    if info.identity in seen:
                         continue
                     limit = {'.txt': MAX_TEXT, '.jsonl': MAX_ARCHIVE_BYTES}.get(path.suffix.lower(), MAX_DROP_BYTES)
-                    if info[2] > limit:
+                    if info.size > limit:
                         truncated = True
                         continue
                     inspected = _inspect(path, info, files, covered, intake, stop)
@@ -298,15 +341,16 @@ class LocalSessions:
                     row, source, stamps = inspected
                 except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, zlib.error, EOFError):
                     continue
-                seen.update(stamp[:2] for stamp in stamps.values())
+                seen.update(stamp.identity for stamp in stamps.values())
                 items[row['id']] = source, stamps
                 result.append(row)
+        _label_batches(result, items, files)
         _check(stop)
         with self._lock:
             if self._epoch != current:
                 raise Cancelled('扫描结果已更新')
             self._items, self.truncated = items, truncated
-        return sorted(result, key=lambda row: (row['name'].casefold(), row['platform']))
+        return result
 
     def resolve(self, id):
         with self._lock:

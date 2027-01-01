@@ -92,6 +92,7 @@ struct SessionEntry {
 struct SessionWindow {
     let context: String
     private(set) var entries = [SessionEntry]()
+    private(set) var omittedNames = 0
     private var titles = [ChatElement]()
     private var panes = [ChatElement]()
     private var budget = 1500
@@ -101,7 +102,9 @@ struct SessionWindow {
         try walk(window, sessionList: nil, depth: 0)
         // A truncated or duplicate display name cannot uniquely bind an import.
         let grouped = Dictionary(grouping: entries, by: { $0.name })
+        let originalCount = entries.count
         entries.removeAll { grouped[$0.name]?.count != 1 }
+        omittedNames += originalCount - entries.count
     }
 
     private mutating func walk(_ node: ChatElement, sessionList: ChatElement?, depth: Int) throws {
@@ -146,7 +149,10 @@ struct SessionWindow {
 
     private mutating func add(_ node: ChatElement, name: String, list: ChatElement?) {
         let name = name.trimmed
-        guard name.safeLabel, !name.hasSuffix("…"), !name.hasSuffix("...") else { return }
+        guard name.safeLabel, !name.hasSuffix("…"), !name.hasSuffix("...") else {
+            omittedNames += 1
+            return
+        }
         // Opaque IDs keep names out of process arguments. Recompute on every
         // request to reject changed/recycled rows and restarted clients.
         let seed = [context, node.identifier, name, String(describing: node.isGroup)].joined(separator: "\u{0}")
@@ -200,13 +206,26 @@ private struct VisibleTranscript {
     var skipped = 0
     private var day: DateComponents?
     private let calendar = Calendar(identifier: .gregorian)
+    private let formatter = ISO8601DateFormatter()
     private let referenceDate = Date()
     private var remainingBytes = 500_000
     private var remainingNodes = 4000
 
-    private func parts(_ text: String, _ pattern: String) -> [String]? {
-        guard text.utf8.count <= 80,
-              let regex = try? NSRegularExpression(pattern: pattern),
+    init() {
+        formatter.timeZone = calendar.timeZone
+    }
+
+    private static let calendarDay = try? NSRegularExpression(
+        pattern: #"^([0-9]{4})\h*(年|[-./])\h*([0-9]{1,2})\h*(月|[-./])\h*([0-9]{1,2})(?:\h*(日))?$"#)
+    // Validate any date prefix separately. T is reserved for a full ISO day
+    // and a 24-hour local clock. No text outside the time field is searched.
+    private static let clock = try? NSRegularExpression(
+        pattern: #"^(?:([0-9]{4}-[0-9]{2}-[0-9]{2})T|([0-9]{4}[-./年月日0-9\h]+?|今天|昨天|今日|昨日|today|yesterday)(?:\h+|(?<=日)))?"#
+               + #"(上午|下午|am|pm)?\h*([0-9]{1,2})[:：]([0-5][0-9])(?:[:：]([0-5][0-9]))?\h*(上午|下午|am|pm)?$"#,
+        options: .caseInsensitive)
+
+    private func parts(_ text: String, _ expression: NSRegularExpression?) -> [String]? {
+        guard text.utf8.count <= 80, let regex = expression,
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               match.range.length == text.utf16.count else { return nil }
         return (1..<match.numberOfRanges).map { i in
@@ -215,38 +234,40 @@ private struct VisibleTranscript {
     }
 
     private func date(_ raw: String) -> DateComponents? {
-        let text = raw.trimmed
-        if ["今天", "昨天", "Today", "Yesterday"].contains(text) {
-            let offset = ["昨天", "Yesterday"].contains(text) ? -1 : 0
+        let text = raw.trimmed.lowercased()
+        if ["今天", "昨天", "今日", "昨日", "today", "yesterday"].contains(text) {
+            let offset = ["昨天", "昨日", "yesterday"].contains(text) ? -1 : 0
             guard let date = calendar.date(byAdding: .day, value: offset, to: referenceDate) else { return nil }
             return calendar.dateComponents([.year, .month, .day], from: date)
         }
-        guard let a = parts(text, #"^(\d{4})[-年/.](\d{1,2})[-月/.](\d{1,2})日?$"#),
+        guard let a = parts(text, Self.calendarDay),
+              a[1] == "年" ? a[3] == "月" : (a[3] == a[1] && a[5].isEmpty),
               let y = Int(a[0]), (1990...2100).contains(y),
-              let m = Int(a[1]), let d = Int(a[2]) else { return nil }
+              let m = Int(a[2]), let d = Int(a[4]) else { return nil }
         let proposed = DateComponents(year: y, month: m, day: d)
         return proposed.isValidDate(in: calendar) ? proposed : nil
     }
 
-    private mutating func timestamp(_ raw: String) -> (Date, String)? {
+    private func timestamp(_ raw: String) -> (Date, String)? {
         // A date separator supplies only the calendar day. Never reuse the
         // previous bubble's time or fill in a missing year from today's date.
-        guard let a = parts(raw.trimmed, #"^(?:(\d{4}[-年/.]\d{1,2}[-月/.]\d{1,2}日?|今天|昨天|Today|Yesterday)\s+)?(上午|下午|AM|PM)?\s*(\d{1,2}):([0-5]\d)(?::([0-5]\d))?$"#)
-        else { return nil }
-        let explicitDate = date(a[0])
-        if !a[0].isEmpty && explicitDate != day { day = nil }
-        guard var stamp = a[0].isEmpty ? day : explicitDate,
-              var hour = Int(a[2]), let minute = Int(a[3]) else { return nil }
-        if !a[1].isEmpty {
+        guard let a = parts(raw.trimmed, Self.clock), a[2].isEmpty || a[6].isEmpty else { return nil }
+        let iso = !a[0].isEmpty
+        let prefix = iso ? a[0] : a[1]
+        let period = (a[2] + a[6]).lowercased()
+        guard !iso || (period.isEmpty && a[3].count == 2),
+              var stamp = prefix.isEmpty ? day : date(prefix),
+              var hour = Int(a[3]), let minute = Int(a[4]) else { return nil }
+        if !period.isEmpty {
             guard (1...12).contains(hour) else { return nil }
-            hour = hour % 12 + (["下午", "PM"].contains(a[1]) ? 12 : 0)
+            hour = hour % 12 + (["下午", "pm"].contains(period) ? 12 : 0)
         }
         guard hour <= 23 else { return nil }
         stamp.hour = hour
         stamp.minute = minute
-        stamp.second = Int(a[4]) ?? 0
+        stamp.second = Int(a[5]) ?? 0
         guard stamp.isValidDate(in: calendar), let instant = calendar.date(from: stamp) else { return nil }
-        return (instant, a[4].isEmpty ? "minute" : "second")
+        return (instant, a[5].isEmpty ? "minute" : "second")
     }
 
     private mutating func fields(_ node: ChatElement, into result: inout [String: [String]], depth: Int) throws {
@@ -257,9 +278,9 @@ private struct VisibleTranscript {
         let key = node.metadata
         let field: String
         switch key {
-        case "sendername", "sender", "messagesender", "nickname", "发言人", "发送者", "昵称": field = "sender"
-        case "messagetime", "time", "timestamp", "时间", "发送时间": field = "time"
-        case "messagetext", "messagecontent", "chatbubbleitemview", "content", "text", "正文", "消息内容": field = "text"
+        case "sendername", "sender", "messagesender", "nickname", "发言人", "发送者", "昵称", "發言人", "發送者", "暱稱": field = "sender"
+        case "messagetime", "time", "timestamp", "时间", "发送时间", "時間", "發送時間": field = "time"
+        case "messagetext", "messagecontent", "chatbubbleitemview", "content", "text", "正文", "消息内容", "消息內容", "訊息內容": field = "text"
         default:
             if node.role != "AXStaticText" {
                 for child in try node.children(visibleOnly: false) { try fields(child, into: &result, depth: depth + 1) }
@@ -271,7 +292,7 @@ private struct VisibleTranscript {
     }
 
     mutating func consume(_ row: ChatElement) throws {
-        if ["date", "dateseparator", "messagedate", "timeseparator", "日期", "日期分隔", "时间分隔"].contains(row.metadata) {
+        if ["date", "dateseparator", "messagedate", "timeseparator", "日期", "日期分隔", "时间分隔", "時間分隔"].contains(row.metadata) {
             day = date(row.text)
             if day == nil, let (instant, _) = timestamp(row.text) {
                 day = calendar.dateComponents([.year, .month, .day], from: instant)
@@ -280,16 +301,24 @@ private struct VisibleTranscript {
         }
         var data = [String: [String]]()
         try fields(row, into: &data, depth: 0)
-        guard data["time"]?.count == 1,
-              let raw = data["time"]?.first, let (instant, precision) = timestamp(raw),
-              data["sender"]?.count == 1, data["text"]?.count == 1,
+        guard let times = data["time"] else { skipped += 1; return }
+        guard times.count == 1, let (instant, precision) = timestamp(times[0]) else {
+            // An ambiguous or malformed field may conceal a date change.
+            day = nil
+            skipped += 1
+            return
+        }
+        // Only a separator can establish a reusable day. A different full
+        // timestamp invalidates it even when the sender/body is unavailable.
+        if day != nil && calendar.dateComponents([.year, .month, .day], from: instant) != day {
+            day = nil
+        }
+        guard data["sender"]?.count == 1, data["text"]?.count == 1,
               let sender = data["sender"]?.first, sender.safeLabel, let text = data["text"]?.first,
               text.utf8.count <= 32768, !["[图片]", "[视频]", "[语音]", "[文件]"].contains(text)
         else { skipped += 1; return }
         remainingBytes -= text.utf8.count
         guard remainingBytes >= 0, messages.count < 500 else { throw SessionFailure.unavailable }
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = calendar.timeZone
         var message: [String: Any] = ["sender": sender, "text": text, "time": formatter.string(from: instant),
                                      "timestamp": Int(instant.timeIntervalSince1970), "timePrecision": precision]
         if row.key == "outgoingmessage" { message["isSelf"] = true }

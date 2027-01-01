@@ -75,6 +75,7 @@ private enum Tests {
         func snapshot() throws -> SessionWindow { try SessionWindow(context: "client/123", window: window) }
         let first = try snapshot()
         precondition(first.entries.map(\.name) == ["测试对话", "测试群聊"])
+        precondition(first.omittedNames == 3) // both duplicates and one truncated title
         let id = first.entries[0].id
         let summaries = first.entries.map(\.summary)
         let json = try JSONSerialization.data(withJSONObject: summaries)
@@ -140,6 +141,68 @@ private enum Tests {
                       message("甲", "2026-12-02 00:01", "[图片]"),
                       message("乙", "00:02", "不可沿用过期分隔条日期")]
         try expect(.no_messages) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+
+        let clocks = [
+            ("上午9：15", "09:15:00", "minute"),
+            ("下午 12:01", "12:01:00", "minute"),
+            ("9:15 AM", "09:15:00", "minute"),
+            ("9:15 pm", "21:15:00", "minute"),
+            ("12:03:44 aM", "00:03:44", "second"),
+            ("12：03：04\u{202F}PM", "12:03:04", "second"),
+            ("09:05下午", "21:05:00", "minute"),
+            ("pm 1:05:00", "13:05:00", "second"),
+            ("2024 年 2 月 29 日 上午 10:11", "10:11:00", "minute"),
+            ("2024年2月29日下午3：00", "15:00:00", "minute"),
+            ("2024 / 2 / 29 9:15 PM", "21:15:00", "minute"),
+            ("2024-02-29T19:40:15", "19:40:15", "second"),
+            ("2024-02-29T19:41", "19:41:00", "minute")
+        ]
+        pane.nodes = [Node("AXStaticText", "日期分隔", "2024 年 2 月 29 日")]
+        pane.nodes += clocks.map { message("甲", $0.0, "日期不从正文提取") }
+        pane.nodes += [Node("AXStaticText", "時間分隔", "2025 - 04 - 02 9:00 PM"),
+                       Node("AXRow", "", "", [Node("AXStaticText", "發送者", "乙"),
+                                              Node("AXStaticText", "發送時間", "上午12：05"),
+                                              Node("AXStaticText", "訊息內容", "2026-07-01 11:02")])]
+        let localized = try SessionWindow.read(id, snapshot: snapshot, pause: {})
+        let parsed = localized["messages"] as! [[String: Any]]
+        precondition(parsed.count == clocks.count + 1 && localized["skipped"] as? Int == 0)
+        for (row, expected) in zip(parsed, clocks) {
+            precondition((row["time"] as? String)?.hasPrefix("2024-02-29T" + expected.1) == true, expected.0)
+            precondition(row["timePrecision"] as? String == expected.2, expected.0)
+        }
+        precondition((parsed.last?["time"] as? String)?.hasPrefix("2025-04-02T00:05:00") == true)
+        precondition(parsed.last?["text"] as? String == "2026-07-01 11:02")
+
+        // An unsupported timestamp must not silently leave an old day usable
+        // for the next time-only row. Recovery requires a verified separator.
+        let invalid = [
+            "12月2日 09:05", "02/12 09:05 AM", "周三 09:05", "凌晨1:20", "中午12:00", "晚上 8:10",
+            "AM 09:15 PM", "下午9:15 am", "am 9:15 AM", "12:00 AM PM", "0:15 am", "13:01 pm",
+            "24:00", "15:60", "09:30:61", "2026-02-29 12:00", "2026/12-02 09:01", "2026年12/02 09:01",
+            "2026-12-02T12:00 pm", "2026-12-02T25:61", "2026-12-02 09:35 其他信息",
+            "收到 2026-12-02 09:35", "2026-12-02\n09:25"
+        ]
+        for raw in invalid {
+            pane.nodes = [Node("AXStaticText", "date_separator", "2026-12-01"),
+                          message("甲", raw, "错误时间"),
+                          message("乙", "10:00", "不可沿用旧日期")]
+            try expect(.no_messages) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+        }
+        let conflicting = message("甲", "11:01", "时间冲突")
+        conflicting.nodes.append(Node("AXStaticText", "時間", "2026-12-02 11:01"))
+        pane.nodes = [Node("AXStaticText", "date_separator", "2026-12-01"), conflicting,
+                      message("甲", "11:02", "没有有效日期"),
+                      message("甲", "2026-12-02T11:03", "本条有日期"),
+                      message("甲", "11:04", "不能从上一消息继承"),
+                      Node("AXStaticText", "date_separator", "2026-12-03T09:03:00"),
+                      message("甲", "11:05", "新日期")]
+        let recovered = try SessionWindow.read(id, snapshot: snapshot, pause: {})
+        let verified = recovered["messages"] as! [[String: Any]]
+        precondition(verified.count == 2 && recovered["skipped"] as? Int == 3)
+        precondition((verified.last?["time"] as? String)?.hasPrefix("2026-12-03T11:05:00") == true)
+        list.nodes.append(Node("AXStaticText", "session_item_未知"))
+        let unsafe = try snapshot()
+        precondition(unsafe.omittedNames == 4 && unsafe.entries.count == 2)
         list.nodes.append(Node("AXStaticText", "session_item_测试对话"))
         try expect(.stale) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
         precondition(button.selections == 0 && editor.reads.isEmpty && group.selections == 0 && target.selections == 3)

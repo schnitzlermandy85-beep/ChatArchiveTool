@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+from analysis_input import iter_analysis_input
 from file_intake import FileIntake, MAX_DROP_BYTES
+from local_sessions import LocalSessions
 
 
 QQ = {'id': 1, 'sender': {'uid': 'test'}, 'timestamp': 1790820000,
@@ -33,8 +35,12 @@ class FileIntakeTests(unittest.TestCase):
         self.intake = FileIntake()
         self.addCleanup(self.intake.close)
 
-    def check(self, data, platform, kind):
-        self.assertEqual(set(data), {'platform', 'kind', 'name', 'path'})
+    def check(self, data, platform, kind, *, group=False):
+        expected = {'platform', 'kind', 'name', 'path'}
+        if group:
+            expected.add('groupChat')
+            self.assertIs(data.get('groupChat'), True)
+        self.assertEqual(set(data), expected)
         self.assertTrue(Path(data['path']).is_absolute())
         self.assertEqual(data['name'], Path(data['path']).name)
         self.assertEqual((data['platform'], data['kind']), (platform, kind))
@@ -82,6 +88,85 @@ class FileIntakeTests(unittest.TestCase):
             self.receive('manifest.json', json.dumps(CHUNKS).encode())
         with self.assertRaisesRegex(ValueError, '缺少'):
             self.receive('export.zip', packaged({'manifest.json': json.dumps(CHUNKS)}))
+
+    def test_group_hint_survives_picker_and_reinspection_for_all_qq_routes(self):
+        metadata = {'chatInfo': {'name': '合成组', 'chatType': 2}}
+        single = self.root / 'direct.json'
+        single.write_text(json.dumps(dict(metadata, messages=[QQ])), encoding='utf-8')
+        files = {'manifest.json': json.dumps(dict(CHUNKS, **metadata)), 'rows/one.jsonl': json.dumps(QQ)}
+        folder = self.root / 'folder'
+        (folder / 'rows').mkdir(parents=True)
+        for name, data in files.items():
+            (folder / name).write_text(data, encoding='utf-8')
+        archive = self.root / 'group.zip'
+        archive.write_bytes(packaged({'nested/' + k: v for k, v in files.items()}))
+        self.check(self.intake.inspect(folder / 'manifest.json'), 'QQ', 'qq', group=True)
+        picker = LocalSessions()
+        rows = picker.scan(self.root)
+        self.assertEqual(len(rows), 3)
+        paths = set()
+        for row in rows:
+            self.assertEqual(row['kind'], '群聊')
+            selected = picker.resolve(row['id'])
+            self.assertIs(selected.get('groupChat'), True)
+            path = self.check(self.intake.inspect(selected['path']), 'QQ', 'qq', group=True)
+            paths.add(path)
+            _, records, meta = iter_analysis_input(path)
+            self.assertEqual(len(list(records)), 1)
+            self.assertTrue(meta['isGroup'])
+        self.assertEqual(paths, {single, folder, archive})
+
+    def test_archive_and_wechat_directory_use_importer_metadata_rules(self):
+        wx = self.root / 'chat_full_parsed.json'
+        wx.write_text(json.dumps(dict(WX, chat_type='private', chat_username='room@chatroom')), encoding='utf-8')
+        for source in (self.root, wx):
+            self.check(self.intake.inspect(source), 'WeChat', 'wechat-json', group=True)
+        folder = self.root / 'archive'
+        folder.mkdir()
+        files = {'manifest.json': json.dumps(dict(CHAT, chat={'type': 'private', 'peer': {'chatType': 2}})),
+                 'messages.jsonl': json.dumps(dict(QQ, parts=[], analysisText='PRIVATE'))}
+        for name, data in files.items():
+            (folder / name).write_text(data, encoding='utf-8')
+        for source in (folder, folder / 'manifest.json', folder / 'messages.jsonl'):
+            self.check(self.intake.inspect(source), 'WeChat', 'archive', group=True)
+        self.check(self.receive('archive.zip', packaged(files)), 'WeChat', 'archive', group=True)
+
+    def test_group_preview_is_bounded_and_ignores_message_content_type(self):
+        for metadata_first in (True, False):
+            meta = {'chatInfo': {'type': 'group'}}
+            body = {'messages': [QQ] * 200}
+            doc = {**meta, **body} if metadata_first else {**body, **meta}
+            with patch('file_intake._READ_SIZE', 640):
+                self.check(self.receive('group.json', json.dumps(doc).encode()), 'QQ', 'qq', group=metadata_first)
+        for first, group in ((dict(QQ, type=2), False), (dict(QQ, peer={'chatType': 2}), True)):
+            self.check(self.receive('群聊.jsonl', json.dumps(first).encode()), 'QQ', 'qq', group=group)
+            self.check(self.receive('群聊.json', json.dumps({'messages': [first]}).encode()), 'QQ', 'qq', group=group)
+        invalid = dict(messages=[QQ], chatInfo='broken', isGroup=True)
+        self.check(self.receive('broken.json', json.dumps(invalid).encode()), 'QQ', 'qq')
+        unsupported = dict(messages=[{'id': 1}], isGroup=True)
+        self.check(self.receive('unknown.json', json.dumps(unsupported).encode()), 'unknown', 'unknown')
+
+    def test_zip_hint_uses_only_selected_manifest_and_never_opens_message_chunks(self):
+        data = {'manifest.json': json.dumps(dict(CHUNKS, chatInfo={'type': 'group'})),
+                'rows/one.jsonl': json.dumps(QQ), 'media/private.jpg': b'PRIVATE'}
+        opened = []
+        original = zipfile.ZipFile.open
+        def observed(archive, member, *args, **kwargs):
+            opened.append(getattr(member, 'filename', member))
+            return original(archive, member, *args, **kwargs)
+        payload = packaged(data)
+        with patch.object(zipfile.ZipFile, 'open', observed):
+            self.check(self.receive('drop.zip', payload), 'QQ', 'qq', group=True)
+        self.assertEqual(opened, ['manifest.json'])
+        with patch('file_intake.MAX_MANIFEST_BYTES', 32), self.assertRaisesRegex(ValueError, '清单过大'):
+            self.receive('large.zip', payload)
+        (self.root / 'manifest.json').write_text(data['manifest.json'], encoding='utf-8')
+        with patch('file_intake.MAX_MANIFEST_BYTES', 32), self.assertRaisesRegex(ValueError, '清单过大'):
+            self.intake.inspect(self.root)
+        mixed = packaged({**data, '聊天记录.txt': TXT})
+        self.check(self.receive('mixed.zip', mixed), 'unknown', 'unknown')
+        invalid = {**data, 'manifest.json': json.dumps(dict(CHUNKS, chatInfo=[], groupCode='123'))}
+        self.check(self.receive('malformed.zip', packaged(invalid)), 'QQ', 'qq')
 
     def test_archive_manifest_routes_back_to_its_folder(self):
         files = {'manifest.json': json.dumps(CHAT),

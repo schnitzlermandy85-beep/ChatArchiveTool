@@ -1,5 +1,57 @@
 'use strict';
 
+// The quick picker never changes the manual form's platform or submits it.
+// Keep its visibility separate from the backend's last task and credentials.
+let sourcePicker = null;
+function setupSourcePicker(config) {
+  const hasWindowPicker = !!config.macSessions;
+  const view = $('export-view');
+  const settings = $('source-settings');
+  const back = $('source-back');
+  let quick = false;
+  function refresh() {
+    const busy = workspaceBusy() || !!importFields?.pending;
+    settings.disabled = back.disabled = $('picker-shots').disabled = busy;
+    // Local picker reads and the tutorial's example are not export jobs.
+    const hasTask = state.result || state.reportFlow ||
+      (!state.localIO && state.operation !== 'analyze' && (state.busy || ['error','stopped'].includes(state.status)));
+    const intro = quick && !hasTask;
+    $('quick-report').hidden = !intro;
+    $('flow-card').hidden = intro;
+    $('export-media-note').hidden = quick;
+  }
+  function switchView(useQuick) {
+    quick = hasWindowPicker && useQuick;
+    view.classList.toggle('quick-start', quick);
+    $('session-entries').hidden = settings.hidden = !quick;
+    $('source-editor').hidden = quick;
+    back.hidden = quick || !hasWindowPicker;
+    settings.setAttribute('aria-expanded', String(!quick));
+    if (quick && officialWechat()) mode = 'import';
+    updateMode();
+  }
+  settings.onclick = () => {
+    switchView(false);
+    flowUI?.prepareNext();
+    const current = document.querySelector('[data-platform][aria-pressed="true"]');
+    current.focus({preventScroll:true});
+    $('source-editor').scrollIntoView({block:'start',behavior:scrollBehavior()});
+  };
+  back.onclick = () => {
+    switchView(true);
+    settings.focus({preventScroll:true});
+    $('source-picker').scrollIntoView({block:'start',behavior:scrollBehavior()});
+  };
+  $('picker-shots').hidden = !config.screenshotAvailable;
+  $('picker-shots').onclick = () => showView('screenshots');
+  sourcePicker = {
+    get quick() { return quick; },
+    edit() { if (quick) switchView(false); },
+    refresh,
+  };
+  switchView(hasWindowPicker);
+}
+
 // Routes only change the workspace. Opening a client, connecting and exporting
 // each require their own explicit action on the destination page.
 function setupExportRoutes(config) {
@@ -38,15 +90,14 @@ function setupExportRoutes(config) {
         if (workspaceBusy()) return toast('请等待当前任务完成。');
         if (method === 'screenshots') return showView('screenshots');
         showView('export');
+        if (method === 'window') return window.sessionPanel.openWindow(source);
+        if (method === 'folder') return $('folder-list').click();
+        sourcePicker?.edit();
         // Follow the same change events as manual navigation to invalidate
         // confirmations and keep QQ paths out of the WeChat form.
         if (platform !== source) document.querySelector('[data-platform="' + source + '"]').click();
         document.querySelector('[data-mode="' + method + '"]').click();
         $('wechat-native-guide').open = id === 'wechat-share';
-        if (id === 'wechat-visible' || id === 'qq-visible' || id === 'sessions-folder') {
-          $(target).click();
-          return;
-        }
         const destination = $(target);
         destination.focus({ preventScroll: true });
         destination.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
@@ -54,16 +105,16 @@ function setupExportRoutes(config) {
       list.append(option);
     }
     if (qq) {
+      if (config.macSessions) add('qq-visible', 'chat', '从当前 QQ 窗口选会话',
+        '保持桌面 QQ 打开。只读取当前窗口可核对的可见文字。', 'window');
       add('qq-connect', 'chat', config.qceInstallSupported ? '连接 QQ，选择会话' : '连接本机 QQChatExporter',
         config.qceInstallSupported ? '准备本机组件，扫码登录后选择好友或群聊。可只导出消息。' :
           '需已有本机 QCE 服务。如果手边有导出文件，直接选下方入口。', 'direct', 'connect');
-      if (config.macSessions) add('qq-visible', 'chat', '从当前 QQ 窗口选会话',
-        '仅使用辅助功能读取当前可核对的文字，无需启动 QQ 导出服务。', 'direct', 'client-list');
       add('qq-file', 'folder', '我有 QQ 导出文件', '选择 QCE 的 JSON、JSONL、分块 ZIP 或文件夹。媒体包可选。', 'import', 'source');
       $('route-note').textContent = '选择入口后再确认连接。私聊按所选关系分析，群聊会生成匿名参与和回复报告。';
     } else {
       if (config.macSessions) add('wechat-visible', 'chat', '从当前微信窗口选会话',
-        '授权后列出可用会话，选中后读取能核对的可见文字。只覆盖当前选段。', 'import', 'client-list');
+        '授权后列出可用会话，选中后读取能核对的可见文字。只覆盖当前选段。', 'window');
       add('wechat-file', 'folder', '导入微信记录并分析',
         '使用聊天 ZIP、TXT 或兼容 JSON。私聊核对本人，群聊确认来源。', 'import', 'source');
       if (mac && config.wechatShareBundled)
@@ -78,7 +129,7 @@ function setupExportRoutes(config) {
       $('route-note').textContent = '分析只使用可识别的会话内容。仅含附件的文件或微信备份无法生成聊天报告。';
     }
     add('sessions-folder', 'folder', '从已有导出目录选会话',
-      '选择一个存放多份聊天记录的文件夹，按会话名搜索。', 'import', 'folder-list');
+      '按会话、类型或批次筛选，核对同名来源的文件修改时间。', 'folder');
     if (config.screenshotAvailable)
       add('shots', 'demo', '从聊天截图开始', '在 Mac 上识别文字，核对发送者和日期后保存档案。', 'screenshots');
     guide.scrollTop = 0;

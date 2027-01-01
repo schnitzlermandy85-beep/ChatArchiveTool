@@ -1,4 +1,5 @@
 """Synthetic exports only: no client, account, model or network required."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,88 @@ class LocalSessionsTests(unittest.TestCase):
         for secret in ('SENDER', 'SECRET', 'hidden-id', str(self.base), '"path"', '"messages"'):
             self.assertNotIn(secret, public)
         return rows
+
+    def test_batch_labels_normalize_visible_names_across_platforms_without_paths(self):
+        self.write('SENDER/SECRET/qq.json', dict(QQ_CHAT, chatInfo={'name': 'ＡＬＩＣＥ　团队'}))
+        self.write('hidden-id/other/chat_full_parsed.json', dict(WX, chat_name='aLiCe 团队'))
+        self.write('SENDER/alice 团队.txt', TXT)
+        self.write('unique.json', QQ_CHAT)
+        rows = self.scan()
+        unique, = [r for r in rows if r['name'] == '同事']
+        self.assertTrue({'batchLabel', 'duplicateCount', 'modifiedAt', 'sizeBytes'}.isdisjoint(unique))
+        grouped = [r for r in rows if r != unique]
+        self.assertEqual({r['name'] for r in grouped}, {'ＡＬＩＣＥ 团队', 'aLiCe 团队', 'alice 团队'})
+        self.assertEqual([r['batchLabel'] for r in grouped], ['批次 01', '批次 02', '批次 03'])
+        for row in grouped:
+            self.assertEqual(row['duplicateCount'], 3)
+            source = self.picker.resolve(row['id'])
+            self.assertNotIn('batchLabel', source)
+            self.assertEqual(row['sizeBytes'], Path(source['path']).stat().st_size)
+            with self.assertRaises(ValueError):
+                self.picker.resolve(row['batchLabel'])
+
+    def test_identical_files_keep_distinct_stable_labels_and_expiring_handles(self):
+        timestamp = datetime(2023, 8, 15, 14, 37, 59).timestamp()
+        files = [self.write(f'SECRET/{n}/export.json', QQ_CHAT) for n in (2, 1)]
+        for path in files:
+            os.utime(path, (timestamp, timestamp))
+
+        def by_path():
+            return {Path(self.picker.resolve(r['id'])['path']): r for r in self.scan()}
+
+        old = by_path()
+        new = by_path()
+        self.assertEqual(set(new), set(files))
+        self.assertEqual(len({r['batchLabel'] for r in new.values()}), 2)
+        for path, row in new.items():
+            self.assertEqual(row['modifiedAt'], '2023-08-15 14:37')
+            self.assertEqual(row['sizeBytes'], files[0].stat().st_size)
+            self.assertEqual(row['batchLabel'], old[path]['batchLabel'])
+            self.assertNotEqual(row['id'], old[path]['id'])
+            with self.assertRaises(ValueError):
+                self.picker.resolve(old[path]['id'])
+        replacement = self.write('replace.json', QQ_CHAT)
+        os.utime(replacement, (timestamp, timestamp))
+        replacement.replace(files[0])
+        with self.assertRaises(ValueError):
+            self.picker.resolve(new[files[0]]['id'])
+        self.assertEqual(Path(self.picker.resolve(new[files[1]]['id'])['path']), files[1])
+
+    def test_bundle_size_and_latest_file_time_exclude_unrelated_media_and_directories(self):
+        meta = self.write('SECRET/manifest.json', CHUNK)
+        chunk = self.write('SECRET/pages/1.jsonl', QQ)
+        self.write('SECRET/resources/large.jpg', 'x' * 10000)
+        archive = self.package('SENDER.zip', {'manifest.json': CHUNK, 'pages/1.jsonl': QQ})
+        self.write('小组/聊天记录.txt', '索引')
+        batches = [self.write(f'小组/batches/{i}/聊天记录.txt', TXT) for i in (1, 2)]
+        earlier = datetime(2023, 8, 11, 13, 45).timestamp()
+        latest = datetime(2024, 4, 15, 20, 14).timestamp()
+        for path in (meta, batches[0]):
+            os.utime(path, (earlier, earlier))
+        for path in (chunk, archive, batches[1]):
+            os.utime(path, (latest, latest))
+        expected = {meta.parent: [meta, chunk], archive: [archive], self.root / '小组': batches}
+        rows = self.scan()
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            path = Path(self.picker.resolve(row['id'])['path'])
+            self.assertEqual(row['duplicateCount'], 3)
+            self.assertEqual(row['modifiedAt'], '2024-04-15 20:14')
+            self.assertEqual(row['sizeBytes'], sum(p.stat().st_size for p in expected[path]))
+
+    def test_truncated_display_names_and_unrepresentable_dates(self):
+        for n, tail in enumerate(['SECRET', 'SENDER']):
+            self.write(f'{n}.json', dict(QQ_CHAT, chatInfo={'name': '同' * 80 + tail}))
+        with patch('local_sessions.datetime') as clock:
+            clock.fromtimestamp.side_effect = OverflowError
+            a, b = self.scan()
+        self.assertEqual(a['name'], b['name'])
+        self.assertNotEqual(a['batchLabel'], b['batchLabel'])
+        self.assertEqual([a['modifiedAt'], b['modifiedAt']], ['', ''])
+        with patch('local_sessions.MAX_SESSIONS', 1):
+            single, = self.scan()
+        self.assertTrue(self.picker.truncated)
+        self.assertNotIn('batchLabel', single)
 
     def test_nested_sources_can_be_handed_to_existing_importers(self):
         self.write('qq/data/2026-12/同事.json', QQ_CHAT)
