@@ -1,7 +1,9 @@
 """Resume synthetic QQ/WeChat voice work through the desktop job controller."""
 
 from pathlib import Path
+import errno
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -9,6 +11,8 @@ from unittest.mock import patch
 
 import test_core
 import test_wechat
+import voice_progress
+from voice_progress import VoiceProgress
 import web_app
 
 
@@ -18,6 +22,8 @@ class VoiceProgressTests(unittest.TestCase):
         self.output = self.root / 'output'
         self.enterContext(patch('pathlib.Path.home', return_value=self.root))
         self.enterContext(patch('web_app.data_root', return_value=self.root))
+        self.enterContext(patch('web_app.Controller.refresh_platform', return_value=None))
+        self.enterContext(patch('web_app.wechat_supported', return_value=False))
         self.restart()
 
     def restart(self):
@@ -133,3 +139,107 @@ class VoiceProgressTests(unittest.TestCase):
         self.assertIn('进度未保存', self.run_job(cancel=True))
         self.run_job()
         self.assertEqual(progress.read_bytes(), b'personal file')
+
+    def test_damaged_checkpoint_survives_cancellation_and_successful_export(self):
+        self.source('WeChat')
+        self.run_job(cancel=True)
+        progress, = self.output.iterdir()
+        data = json.loads(progress.read_bytes())
+        data['completed'] = {'unrecognized': {'note': 'unrelated data'}}
+        original = json.dumps(data).encode()
+        progress.write_bytes(original)
+        self.assertIn('进度未保存', self.run_job(cancel=True))
+        self.run_job()
+        self.assertEqual(progress.read_bytes(), original)
+
+
+class CheckpointOwnershipTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.target = self.root / 'chat-synthetic'
+        self.staged = self.root / 'draft'
+        self.staged.mkdir()
+        self.key = '1:' + 'a' * 64 + ':model'
+        self.entry = {'model': 'model', 'status': '完成', 'text': 'A', 'machineGenerated': True}
+        self.cache = self.staged / 'transcription-cache.json'
+        self.cache.write_text(json.dumps({self.key: self.entry}), encoding='utf-8')
+        fresh = VoiceProgress(self.target)
+        self.path = fresh.path
+        self.assertTrue(fresh.pause(self.staged))
+
+    def assert_preserved(self, job):
+        before = self.path.read_bytes()
+        job.finish()
+        self.assertEqual(self.path.read_bytes(), before)
+        with self.assertRaises(FileExistsError):
+            job.pause(self.staged)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_same_size_edit_with_unchanged_file_metadata_is_not_ours(self):
+        before = self.path.stat()
+        original = voice_progress._stamp
+        snapshot = original(self.path)
+        # Some filesystems do not report changed timestamps for rapid edits.
+        def coarse_stamp(path):
+            return snapshot if path == self.path else original(path)
+
+        with patch('voice_progress._stamp', side_effect=coarse_stamp):
+            job = VoiceProgress(self.target)
+            self.assertEqual(job.options()['resume'](self.key)['text'], 'A')
+            updated = self.path.read_bytes().replace(b'"A"', b'"B"')
+            self.path.write_bytes(updated)
+            os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(self.path.stat().st_size, before.st_size)
+            self.assertEqual(json.loads(updated)['completed'][self.key]['text'], 'B')
+            self.assert_preserved(job)
+
+    def test_extra_or_invalid_fields_do_not_confer_ownership(self):
+        valid = json.loads(self.path.read_bytes())
+        for data in (
+            dict(valid, note='private'),
+            dict(valid, completed={}),
+            dict(valid, completed={self.key: dict(self.entry, note='private')}),
+            dict(valid, completed={self.key: dict(self.entry, machineGenerated=1)}),
+            dict(valid, completed={**valid['completed'], 'other': self.entry}),
+        ):
+            with self.subTest(data=data):
+                self.path.write_text(json.dumps(data), encoding='utf-8')
+                job = VoiceProgress(self.target)
+                self.assertFalse(job.options())
+                self.assert_preserved(job)
+        self.path.write_text('{"completed": "private", ' + json.dumps(valid)[1:], encoding='utf-8')
+        self.assert_preserved(VoiceProgress(self.target))
+
+    def test_newer_pause_cannot_be_replaced_or_removed_by_older_job(self):
+        older = VoiceProgress(self.target)
+        older.options()['resume'](self.key)
+        newer = VoiceProgress(self.target)
+        second = '2:' + 'b' * 64 + ':model'
+        self.cache.write_text(json.dumps({second: self.entry}), encoding='utf-8')
+        self.assertTrue(newer.pause(self.staged))
+        self.assert_preserved(older)
+        final = VoiceProgress(self.target)
+        lookup = final.options()['resume']
+        self.assertEqual(lookup(self.key), self.entry)
+        self.assertEqual(lookup(second), self.entry)
+        final.finish()
+        self.assertFalse(self.path.exists())
+
+    def test_first_publish_does_not_clobber_file_created_after_check(self):
+        self.path.unlink()
+        job = VoiceProgress(self.target)
+
+        def concurrent_file():
+            self.path.write_bytes(b'other task')
+            return True
+
+        with patch.object(job, '_unchanged', side_effect=concurrent_file), self.assertRaises(FileExistsError):
+            job.pause(self.staged)
+        self.assertEqual(self.path.read_bytes(), b'other task')
+
+    @unittest.skipIf(os.name == 'nt', 'Windows uses exclusive rename')
+    def test_checkpoint_still_works_without_hard_links(self):
+        self.path.unlink()
+        with patch('voice_progress.os.link', side_effect=OSError(errno.ENOTSUP, 'unsupported')):
+            self.assertTrue(VoiceProgress(self.target).pause(self.staged))
+        self.assertEqual(VoiceProgress(self.target).options()['resume'](self.key), self.entry)
