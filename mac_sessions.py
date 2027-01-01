@@ -252,34 +252,42 @@ class ClientSessions:
                 'running': data.get('running') is True,
             }
         if command == 'list':
-            if not isinstance(data.get('sessions'), list):
-                raise ValueError('会话列表为空，请检查客户端是否打开。')
-            sessions, items = [], {}
-            for record in data['sessions'][:2000]:
-                if (
-                    not isinstance(record, dict)
-                    or not isinstance(record.get('id'), str)
-                    or not re.fullmatch('[0-9a-f]{64}', record['id'])
-                ):
-                    continue
-                name = _name(record.get('name'))
-                handle = secrets.token_urlsafe(20)
-                group = record.get('isGroup')
-                items[handle] = (record['id'], name, group)
-                sessions.append(
-                    {
-                        'id': handle,
-                        'name': name,
-                        'platform': platform,
-                        'kind': '群聊' if group is True else '私聊' if group is False else '待确认',
-                    }
-                )
-            self.platform, self.items, self.deadline = platform, items, time.monotonic() + TTL
-            result = {'ok': True, 'sessions': sessions, 'truncated': len(data['sessions']) > 2000}
-            omitted = data.get('omittedNames')
-            if type(omitted) is int and 0 < omitted <= 2000:
-                result['omittedNames'] = omitted
-            return result
+            return self._list_result(platform, data)
+        return self._review_result(platform, selected, data)
+
+    def _list_result(self, platform, data):
+        """Give the page short-lived handles, keeping native row IDs in memory."""
+        if not isinstance(data.get('sessions'), list):
+            raise ValueError('会话列表为空，请检查客户端是否打开。')
+        sessions, items = [], {}
+        for record in data['sessions'][:2000]:
+            if (
+                not isinstance(record, dict)
+                or not isinstance(record.get('id'), str)
+                or not re.fullmatch('[0-9a-f]{64}', record['id'])
+            ):
+                continue
+            name = _name(record.get('name'))
+            handle = secrets.token_urlsafe(20)
+            group = record.get('isGroup')
+            items[handle] = (record['id'], name, group)
+            sessions.append(
+                {
+                    'id': handle,
+                    'name': name,
+                    'platform': platform,
+                    'kind': '群聊' if group is True else '私聊' if group is False else '待确认',
+                }
+            )
+        self.platform, self.items, self.deadline = platform, items, time.monotonic() + TTL
+        result = {'ok': True, 'sessions': sessions, 'truncated': len(data['sessions']) > 2000}
+        omitted = data.get('omittedNames')
+        if type(omitted) is int and 0 < omitted <= 2000:
+            result['omittedNames'] = omitted
+        return result
+
+    def _review_result(self, platform, selected, data):
+        """Bind a ticket to validated rows without returning their text to the page."""
         if (
             data.get('scope') != 'visible'
             or data.get('name') != selected[1]

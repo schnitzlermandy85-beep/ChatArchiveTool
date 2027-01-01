@@ -1,10 +1,24 @@
 """Local-only application server for the desktop web interface."""
 
 from __future__ import annotations
-import datetime, hashlib, json, os, pathlib, re, secrets, subprocess, sys, tempfile, threading, time, urllib.parse, webbrowser
+import datetime
+import json
+import os
+import pathlib
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import webbrowser
 from contextlib import contextmanager
 from archive_text import export_text
-from core import ROOT, QCE, QCEError, bundle, Cancelled
+from core import ROOT, QCE, QCEError, bundle, Cancelled, write_json
+from export_plan import ExportPlan
+from export_plan import date_filter as date_filter  # Compatibility for existing integrations.
 from wechat_adapter import export_wechat, bundle_wechat, runtime_path
 from relationship import inspect_archive, prepare_analysis, analyze_prepared
 from relationship_report import write_report
@@ -63,25 +77,6 @@ def model_path():
             if (p / 'model.bin').exists():
                 return str(p)
     return 'small'
-
-
-def date_filter(begin='', end=''):
-    result = {}
-    for value, key, tail in [(begin, 'startTime', False), (end, 'endTime', True)]:
-        if not value:
-            continue
-        try:
-            d = datetime.datetime.strptime(value, '%Y-%m-%d').replace(
-                tzinfo=datetime.timezone(datetime.timedelta(hours=8))
-            )
-        except ValueError:
-            raise ValueError('日期请使用 YYYY-MM-DD 格式') from None
-        if tail:
-            d += datetime.timedelta(days=1, seconds=-1)
-        result[key] = int(d.timestamp())
-    if result.get('startTime', 0) > result.get('endTime', 2**63):
-        raise ValueError('开始日期不能晚于结束日期')
-    return result
 
 
 class Controller:
@@ -348,165 +343,106 @@ class Controller:
             self.workspace.consume_saved(self, flow)
             self.launch('report', lambda: flow.run(self, target, summary, identity))
 
-    def start(self, p):
-        flow = ExportReport.from_payload(p.get('reportFlow'))
-        platform = p.get('platform')
-        mode = p.get('mode')
-        transcribe = bool(p.get('transcribe', True))
-        if platform not in ('QQ', 'WeChat') or mode not in ('direct', 'import'):
-            raise ValueError('请选择QQ或微信以及导出方式')
-        if not str(p.get('output') or '').strip():
-            raise ValueError('请选择保存位置')
-        dest = pathlib.Path(p['output']).expanduser().resolve()
-        model = str(p.get('model') or model_path())
-        filters = date_filter(p.get('begin', ''), p.get('end', '')) if mode == 'direct' else {}
-        client = peer = None
-        keyword = str(p.get('keyword') or '').strip()
-        dbdir = str(p.get('dbDir') or '').strip()
-        src = str(p.get('source') or '').strip()
-        media = str(p.get('media') or '').strip()
-        roaming = bool(p.get('roaming', False))
-        messages_only = p.get('messagesOnly', False)
-        if not isinstance(messages_only, bool) or (messages_only and (mode, platform) != ('direct', 'QQ')):
-            raise ValueError('仅消息选项适用于 QQ 直接导出')
-        group = p.get('confirmedGroup')
-        confirmed = p.get('confirmedSelf')
-        if group is not None:
-            if (
-                (mode, platform) != ('import', 'WeChat')
-                or confirmed is not None
-                or not isinstance(group, dict)
-                or set(group) != {'groupChat', 'fingerprint'}
-                or group['groupChat'] is not True
-                or not isinstance(group['fingerprint'], str)
-                or not group['fingerprint']
-            ):
-                raise ValueError('请重新核对微信记录，确认选段来自同一个群聊')
-        if confirmed is not None:
-            if (
-                (mode, platform) != ('import', 'WeChat')
-                or not isinstance(confirmed, dict)
-                or set(confirmed) != {'name', 'privateChat', 'fingerprint'}
-                or confirmed['privateChat'] is not True
-                or not isinstance(confirmed['name'], str)
-                or not confirmed['name'].strip()
-                or not isinstance(confirmed['fingerprint'], str)
-                or not confirmed['fingerprint']
-            ):
-                raise ValueError('请重新核对微信双人聊天及本人身份')
-        if mode == 'direct' and platform == 'QQ':
-            index = p.get('session')
-            with self.lock:
-                if type(index) is not int or not 0 <= index < len(self.sessions):
-                    raise ValueError('请先连接QQ并选择好友或群聊')
-                if self.qq_public:
-                    if p.get('sessionKey') != self.qq_public[index]['key']:
-                        raise ValueError('会话列表已更新，请重新选择 QQ 会话。')
-                    if (p.get('address') or 'http://127.0.0.1:40653').rstrip('/') != self.qq_address or (
-                        p.get('token') and p['token'] != self.token
-                    ):
-                        raise ValueError('连接信息已改变，请重新连接并选择 QQ 会话。')
-                peer = dict(self.sessions[index])
-            client = QCE(p.get('address') or 'http://127.0.0.1:40653', p.get('token') or self.token)
-            if roaming and (int(peer['chatType']) != 1 or len(filters) != 2):
-                raise ValueError('私聊漫游需要填写完整日期范围')
-            identity = [platform, peer['chatType'], peer['peerUid'], filters]
-            if messages_only:
-                identity.append('messages-only')
-            if roaming:
-                identity.append('roaming')
-        elif mode == 'direct':
-            require_wechat_support()
-            if not keyword:
-                raise ValueError('请填写微信好友准确备注、昵称或群名')
-            if dbdir and not pathlib.Path(dbdir).is_dir():
-                raise ValueError('微信数据目录不存在')
-            if not self.snapshot()['wechatReady']:
-                raise ValueError('请先安装 Windows 微信组件')
-            identity = [platform, keyword, dbdir, filters]
-        else:
-            if not src or not pathlib.Path(src).exists():
-                raise ValueError('请选择消息导出文件或目录')
-            if platform == 'QQ' and media and not pathlib.Path(media).is_file():
-                raise ValueError('请检查 QQ 媒体 ZIP 路径，或移除媒体包后只导入消息')
-            identity = [
-                platform,
-                str(pathlib.Path(src).resolve()),
-                str(pathlib.Path(media).resolve()) if platform == 'QQ' and media else '',
-            ]
-            if group is not None:
-                identity.extend(['group', group['fingerprint']])
-            if confirmed is not None:
-                identity.extend([confirmed['name'], confirmed['fingerprint']])
-        target = dest / (
-            'chat-'
-            + hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[
-                :12
-            ]
-        )
-
-        def job():
-            if platform == 'WeChat':
-                source = (
-                    export_wechat(keyword, target, dbdir, self.log, self.stop, filters)
-                    if mode == 'direct'
-                    else src
-                )
-                options = {'confirmed_self': confirmed} if confirmed is not None else {}
-                if group is not None:
-                    options['confirmed_group'] = group
-                summary = bundle_wechat(
-                    source, target, model, transcribe, self.log, self.stop, filters, **options
-                )
-            else:
-                options = {'messages_only': True} if messages_only else {}
-                a, b = (
-                    client.export(peer, target, filters, self.log, self.stop, roaming, **options)
-                    if client
-                    else (src, media)
-                )
-                summary = bundle(
-                    a,
-                    b,
-                    target,
-                    model,
-                    transcribe,
-                    self.log,
-                    self.stop,
-                    **({'group_chat': True} if peer and int(peer['chatType']) == 2 else {}),
-                )
-                if client and getattr(client, 'roaming_partial', False) is True:
-                    from core import write_json
-
-                    summary['historyCompleteness'] = 'partial'
-                    summary.setdefault('warnings', []).append(
-                        'QQ 漫游仅返回了部分结果，本次报告只覆盖收到的消息。'
-                    )
-                    write_json(target / 'manifest.json', summary)
-            stage = '聊天档案已保存，可另存为 TXT 或 CSV，也可以继续分析。'
-            if summary.get('isGroup') is True:
-                stage = '群聊档案已保存，可在「关系分析」中读取并生成群聊报告。'
-            elif summary.get('analysisEligible') is False:
-                stage = '聊天档案已保存，可以浏览和另存。关系分析需要身份明确的双人私聊。'
-            with self.lock:
-                self.select_archive(target)
-                self.state.update(
-                    status='complete',
-                    stage=stage,
-                    progress=100,
-                    messageCount=summary['messageCount'],
-                    voiceCount=summary['voiceTranscription'].get('完成', 0),
-                    summary=summary,
-                )
-            self.log('档案已保存：' + str(target))
-            if flow:
-                flow.run(self, target, summary)
-
+    def start(self, payload):
+        """Bind one validated source and one optional report to a background job."""
+        flow = ExportReport.from_payload(payload.get('reportFlow'))
+        plan = ExportPlan.parse(payload, model_path)
+        if plan.mode == 'direct' and plan.platform == 'WeChat':
+            self._check_wechat_source(plan)
+        # An imported source may be on a slow external drive. Resolve it before
+        # taking the job lock. Only a live QQ target depends on the locked peer.
+        direct_qq = plan.mode == 'direct' and plan.platform == 'QQ'
+        target = None if direct_qq else plan.target()
         with self.lock:
             if self.state['busy']:
                 raise ValueError('已有任务正在运行，请等待完成或停止任务')
+            client = peer = None
+            if direct_qq:
+                client, peer = self._selected_qq(payload)
+                target = plan.target(peer)
             self.flow = flow
-            self.launch('import' if mode == 'import' else 'export', job)
+            operation = 'import' if plan.mode == 'import' else 'export'
+            self.launch(operation, lambda: self._save_export(plan, target, flow, client, peer))
+
+    def _selected_qq(self, payload):
+        # Hold the same lock through selection and launch. Reconnecting must
+        # never pair a new client token with the previous connection's peer.
+        index = payload.get('session')
+        if type(index) is not int or not 0 <= index < len(self.sessions):
+            raise ValueError('请先连接QQ并选择好友或群聊')
+        address = payload.get('address') or 'http://127.0.0.1:40653'
+        token = payload.get('token') or self.token
+        if not isinstance(address, str) or not isinstance(token, str):
+            raise ValueError('请核对 QQ 连接信息。')
+        if self.qq_public:
+            if payload.get('sessionKey') != self.qq_public[index]['key']:
+                raise ValueError('会话列表已更新，请重新选择 QQ 会话。')
+            if address.rstrip('/') != self.qq_address or token != self.token:
+                raise ValueError('连接信息已改变，请重新连接并选择 QQ 会话。')
+        return QCE(address, token), dict(self.sessions[index])
+
+    def _check_wechat_source(self, plan):
+        require_wechat_support()
+        if not plan.keyword:
+            raise ValueError('请填写微信好友准确备注、昵称或群名')
+        if plan.db_dir and not pathlib.Path(plan.db_dir).is_dir():
+            raise ValueError('微信数据目录不存在')
+        if not self.snapshot()['wechatReady']:
+            raise ValueError('请先安装 Windows 微信组件')
+
+    def _write_qq(self, plan, target, client, peer):
+        source, media = plan.source, plan.media
+        if client:
+            options = {'messages_only': True} if plan.messages_only else {}
+            source, media = client.export(
+                peer, target, plan.filters, self.log, self.stop, plan.roaming, **options
+            )
+        group = {'group_chat': True} if peer and int(peer['chatType']) == 2 else {}
+        summary = bundle(source, media, target, plan.model, plan.transcribe, self.log, self.stop, **group)
+        if client and getattr(client, 'roaming_partial', False) is True:
+            summary['historyCompleteness'] = 'partial'
+            summary.setdefault('warnings', []).append('QQ 漫游仅返回了部分结果，本次报告只覆盖收到的消息。')
+            write_json(target / 'manifest.json', summary)
+        return summary
+
+    def _write_wechat(self, plan, target):
+        source = plan.source
+        if plan.mode == 'direct':
+            source = export_wechat(plan.keyword, target, plan.db_dir, self.log, self.stop, plan.filters)
+        return bundle_wechat(
+            source,
+            target,
+            plan.model,
+            plan.transcribe,
+            self.log,
+            self.stop,
+            plan.filters,
+            **plan.confirmations,
+        )
+
+    def _save_export(self, plan, target, flow, client, peer):
+        if plan.platform == 'WeChat':
+            summary = self._write_wechat(plan, target)
+        else:
+            summary = self._write_qq(plan, target, client, peer)
+        stage = '聊天档案已保存，可另存为 TXT 或 CSV，也可以继续分析。'
+        if summary.get('isGroup') is True:
+            stage = '群聊档案已保存，可在「关系分析」中读取并生成群聊报告。'
+        elif summary.get('analysisEligible') is False:
+            stage = '聊天档案已保存，可以浏览和另存。关系分析需要身份明确的双人私聊。'
+        with self.lock:
+            self.select_archive(target)
+            self.state.update(
+                status='complete',
+                stage=stage,
+                progress=100,
+                messageCount=summary['messageCount'],
+                voiceCount=summary['voiceTranscription'].get('完成', 0),
+                summary=summary,
+            )
+        self.log('档案已保存：' + str(target))
+        if flow:
+            flow.run(self, target, summary)
 
     def inspect_analysis(self, p):
         with self.lock:
