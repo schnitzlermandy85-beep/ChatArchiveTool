@@ -26,6 +26,8 @@ python scripts/check.py
 | 点按钮后接口报错 | `web_http.py` → `web_actions.py` → `web_app.py` | 请求体和会话校验、动作分发、任务状态 |
 | 微信或 QQ 会话找不到、重选或过期 | `web/session-list.js`、`web/sessions.js`、`session_workspace.py`、`mac_sessions.py` | 区分列表与预览，核对权限、候选 ID 和有效期 |
 | 窗口能选中，文字或时间缺失 | `native/mac_sessions.swift`、`native/mac_sessions_core.swift` | 用合成辅助功能树复现，核对时间精度、昵称和跳过数 |
+| 上翻追加、撤销或本人顺序异常 | `web/session-review.js`、`mac_selection.py`、`mac_overlap.py` | 先核对当前会话，再确认新屏末尾与已选开头唯一重叠。只按已核对的姓名恢复本人 |
+| 报告的多屏统计或范围有误 | `analysis_input.py` 的 `visible_capture_counts` 和 `visible_capture_note` | 双人、群聊与 AI 使用相同的计数校验。多屏跳过次数可能含重复 |
 | 同名文件、分批导出、文件被替换 | `local_sessions.py`、`file_intake.py`、`web/intake.js` | 列举和使用前都要核对来源，避免混入旁边的档案 |
 | QQ 独立服务、日期或保存路径 | `qq_sessions.py`、`web/qq-sessions.js`、`export_plan.py` | 连接、筛选与归档计划各自验证，保留旧目录规则 |
 | 重新导出后多出旧消息、任务停止、恢复转写 | `archive_delivery.py`、`voice_progress.py`、`core.py`、`wechat_adapter.py` | 先校验再发布，原档案不变，转写仅按消息编号、音频和模型复用 |
@@ -48,6 +50,7 @@ python scripts/check.py
 | `unavailable` | 展开会话列表，关闭遮挡列表的弹窗，再刷新。 |
 | `stale` | 客户端列表已经改变。重新选择并核对名称和时间范围。 |
 | `unverified` | 保持目标会话可见，重试。仍无法核对时使用已有文件。 |
+| `ambiguous_window` | 只保留客户端主窗口，手动回到原会话，再点追加。 |
 | `no_messages` | 让带日期、昵称和文字的消息出现在窗口中。 |
 | `session_expired` | 在刷新的列表中重新选择会话并核对本人或群聊。 |
 | `output_unavailable` | 在核对页更改到可写目录，再点确认。 |
@@ -64,6 +67,7 @@ python scripts/check.py
 | 新增 API、分析规则或状态 | `python scripts/check.py` | HTTP、控制器、报告与 Node 交互 |
 | 首页、选会话、报告或历史 | `python scripts/check.py --browser` | 基础三组加 Chromium 六组，已有基础结果时可用 `--only-browser` |
 | Mac 辅助功能解析 | `python scripts/build_mac_sessions.py` | 编译 Swift 并验证合成树，不读取真实聊天 |
+| 追加和撤销 | `python -m unittest discover -s tests -p test_session_extend.py` | 同时检查 `test_mac_overlap.py`、`test_session_lifetime.py`、`test_multiscreen_report.py` 与浏览器的 `screen_checks.cjs` |
 | Mac 原生窗口 | `python scripts/smoke_mac_window.py` | 需要图形会话和 Swift，实际 WebKit 搭配模拟客户端 |
 | 随包文档、截图和示例 | `python -m unittest discover -s tests -p test_release_files.py` | 版本号、公开文件清单、相对链接 |
 
