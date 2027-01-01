@@ -221,6 +221,13 @@ def _meta(manifest, source, source_format):
     return result
 
 
+def limited_history(quality: dict) -> bool:
+    """True only when the source explicitly declares a subset of the conversation."""
+    return isinstance(quality, dict) and quality.get("historyCompleteness") in (
+        "partial", "selected_messages_only", "screenshots_only", "visible_messages_only",
+    )
+
+
 def archive_limitations(quality: dict) -> list[str]:
     """Describe the archive, separately from how many of its rows were analyzed."""
     notes = []

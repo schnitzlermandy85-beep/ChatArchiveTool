@@ -63,7 +63,11 @@ def analysis_system(custom_prompt, partial=False, synthesis=False, framework_pro
         SYSTEM_PROMPT,
         _SCOPE[partial, synthesis],
         _MERGE if synthesis else _READ,
-        "statistics 是所选日期范围的整体统计，不表示本轮文字数量。",
+        "statistics 统计档案内所选日期，不表示本轮文字数量。full 只表示这些有效文字全部纳入计划，不代表完整历史。"
+        "段首不等于发起对话，不能据此判断谁更主动。相邻换人不等于明确回复，间隔不代表实际回复速度。"
+        "发现中描述双方问答时，须有内容对应的双方证据。"
+        "limitedHistory 为真时仅描述选段，注明范围，不推测缺失互动。"
+        "timestampPrecision 为 minute 时只精确到分钟，秒位 :00 是占位。同一分钟无法确定先后，不写秒级时间、间隔或秒回。",
         f"summary 最多 {limits.summary} 字，findings、suggestions、alternatives、strengths、communicationNeeds 各至多 {limits.items} 项。",
     ]
     if limits.json_chars:

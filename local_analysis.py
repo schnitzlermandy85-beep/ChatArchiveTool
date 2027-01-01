@@ -8,6 +8,7 @@ import re
 import statistics
 from typing import NamedTuple
 
+from analysis_input import limited_history
 from message_context import UNRESOLVED, clauses
 from relationship_roles import selected_self_role
 
@@ -408,16 +409,16 @@ def local_analysis(prepared, sentiment):
         "alternatives": ["工作、作息和线下交流会改变聊天节奏。", "未出现消息的日期也可能存在未记录的交流。"],
         "evidenceIds": list(dict.fromkeys([sample[0]["id"], sample[-1]["id"]])),
     }]
-    visible = preview.get("quality", {}).get("historyCompleteness") == "visible_messages_only"
+    limited = limited_history(preview.get("quality", {}))
     contributions = "，".join(
         f"{labels[pid]}发送 {stats['senderCounts'][pid]:,} 条，其中 {stats['sessions']['initiations'][pid]:,} 条位于段首"
         for pid in labels
     )
     findings.append({
-        "title": "双方表达与段首消息" if visible else "双方表达与开启会话",
+        "title": "双方表达与段首消息" if limited else "双方表达与开启会话",
         "observation": contributions + "。",
-        "interpretation": ("窗口可能从对话中段开始。段首只标识选段中的位置，无法据此判断谁更主动。"
-                           if visible else "消息条数受拆分习惯和媒体消息影响，开启会话段也可能只是接续旧话题。"),
+        "interpretation": ("记录可能从对话中段开始。段首只标识选段中的位置，无法据此判断谁更主动。"
+                           if limited else "消息条数受拆分习惯和媒体消息影响，开启会话段也可能只是接续旧话题。"),
         "alternatives": ["有人习惯一次发完整段落，有人分成多条。", "通话或面对面交流可能承担了主要沟通。"],
         "evidenceIds": [speaker.fallback[0] for speaker in speakers.values() if speaker.fallback],
     })

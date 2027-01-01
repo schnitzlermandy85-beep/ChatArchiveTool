@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
-from analysis_input import archive_limitations, iter_analysis_input, message_time, sender_key
+from analysis_input import archive_limitations, iter_analysis_input, limited_history, message_time, sender_key
 from analysis_prompts import SYSTEM_PROMPT as SYSTEM_PROMPT, analysis_system as _analysis_system
 from analysis_response import cited_ids as _cited_ids, parse_completion, validate_ai as _validate_ai
 from local_analysis import date_range as _date_range, interaction_statistics as _statistics, local_analysis
@@ -259,6 +259,21 @@ def _public_message(message):
             "participantId": message["participantId"], "text": message["text"]}
 
 
+def _request_statistics(stats, quality):
+    """Keep local report fields intact, but avoid implying measured reply times."""
+    compact = {key: stats[key] for key in ("messageCount", "textMessageCount", "activeDays", "dateRange", "senderCounts")}
+    sessions = stats["sessions"]
+    changes = stats["responseDelays"]
+    if limited_history(quality) or quality.get("timestampPrecision") == "minute":
+        # A median of minute bins can look like a precise, sub-minute delay.
+        compact["segments"] = {"count": sessions["count"], "thresholdMinutes": sessions["thresholdMinutes"],
+                               "firstRowsBySender": sessions["initiations"]}
+        compact["speakerChanges"] = {sender: values["count"] for sender, values in changes.items()}
+    else:
+        compact.update(sessions=sessions, responseDelays=changes)
+    return compact
+
+
 def _plan_batches(messages, payload_base, custom_prompt, max_chars, framework_profile=None):
     """Pack every complete utterance once, in time order. Never sample or trim."""
     partial_system = _analysis_system(custom_prompt, partial=True, framework_profile=framework_profile)
@@ -389,7 +404,6 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
         return {"_preparedVersion": 1, "_localOnly": True, "_sourcePath": str(source),
                 "_records": records, "_frameworkProfile": framework_profile, "preview": preview}
 
-    compact_stats = {key: stats[key] for key in ("messageCount", "textMessageCount", "activeDays", "dateRange", "senderCounts", "sessions", "responseDelays")}
     framework_context = {"version": framework_profile["version"],
                          "primaryTheory": {key: framework_profile["primaryTheory"][key] for key in ("id", "name")},
                          "auxiliaryTheories": [{key: item[key] for key in ("id", "name")} for item in framework_profile["auxiliaryTheories"]],
@@ -399,14 +413,19 @@ def prepare_analysis(path, relationship, options=None, *, require_identity=False
     payload_base = {"relationship": relationship, "relationshipLabel": RELATIONSHIPS[relationship], **role_fields,
                "focus": RELATIONSHIP_LENSES[relationship], "participants": people,
                "psychologyFramework": framework_context,
-               "statistics": compact_stats, "coverageMode": "full",
-               "context": "全部有效文字按时间顺序分批，每条完整消息恰好进入一个原文批次；媒体没有文字时只作本地统计。",
+               "statistics": _request_statistics(stats, quality), "coverageMode": "full",
+               "context": "档案内所选日期的有效文字按时间分批，每条完整消息只进入一个原文批次。没有文字的媒体只作本地统计。",
                "limitations": ["仅含导出记录，不代表线下互动或完整关系。", "语音文字可能包含转写错误，附件内容没有提供。",
                                *archive_limitations(quality)]}
-    if visible:
-        precision = "秒" if quality["timestampPrecision"] == "second" else "分钟"
-        payload_base["context"] = ("仅覆盖 Mac 客户端可见选段中时间有效的文字，按时间顺序分批。"
-                                   f"分析时注明选段范围和{precision}精度，不推测缺失对话或实际回复速度。")
+    if limited_history(quality):
+        payload_base["limitedHistory"] = True
+        source_scope = "Mac 客户端可见选段" if visible else "档案选段"
+        payload_base["context"] = (f"仅覆盖{source_scope}中所选日期内的有效文字，未覆盖完整历史。"
+                                   "按档案时间分批，分段只记录段首和段内换人，不推测实际主动性或回复速度。")
+    if quality.get("timestampPrecision") in ("minute", "second"):
+        payload_base["timestampPrecision"] = quality["timestampPrecision"]
+    if quality.get("timestampPrecision") == "minute":
+        payload_base["context"] += "时间统一按分钟记录，秒位 :00 为占位，同一分钟按档案顺序展示。"
     batches, planning_error = _plan_batches(sample, payload_base, custom_prompt, max_chars, framework_profile)
     sample_people = {message["participantId"] for message in sample}
     if sample_people != {person["id"] for person in people} and not planning_error:
@@ -632,7 +651,8 @@ def _api_error(error):
     code = str(error)
     messages = {"AI_INVALID_JSON": "AI 返回的内容不是有效 JSON。",
                 "AI_INVALID_SCHEMA": "AI 返回的报告字段不符合格式要求。",
-                "AI_INVALID_EVIDENCE": "AI 引用了未提供的消息或错误参与者，证据校验未通过。",
+                "AI_INVALID_EVIDENCE": "AI 的引用不存在、归属错误或未覆盖所述双方，证据校验未通过。",
+                "AI_UNSUPPORTED_SCOPE": "AI 的结论超出了档案覆盖范围或时间精度。",
                 "AI_RESPONSE_TOO_LARGE": "AI 返回内容超过安全大小上限。",
                 "AI_SUMMARY_TOO_LARGE": "AI 批次摘要过长，无法在有界请求中完整综合。",
                 "AI_SYNTHESIS_TOO_LARGE": "下级分析结果超出综合请求上限，未生成全量 AI 结论。",
@@ -686,12 +706,12 @@ def analyze_prepared(prepared, api_config=None, log=print, stop=None):
     _cancel(stop)
     limitations = ["分析仅适用于这份导出记录；完整历史、线下互动和双方感受未知。",
                    "人物刻画描述文字行为，不是心理诊断、人格标签或关系评分。",
-                   "消息量、会话开启和回复间隔不能直接衡量关系好坏。",
-                   "本地统计使用 UTC+08:00；星期统计以周一为第一天。回复间隔只统计同一会话段内的相邻发送者切换。",
+                   "消息量和发言间隔不能直接衡量关系好坏。段首不代表真实发起者，无法据此判断谁更主动。",
+                   "本地统计使用 UTC+08:00；星期统计以周一为第一天。间隔只统计同一段内的相邻换人，不能据此确认回复关系或实际用时。",
                    "语音转写可能出错；图片、音频、视频及文件正文未参与分析。",
                    "脱敏为尽力处理，特殊事件、第三方姓名及地点可能仍可识别个人。"]
     if mode == "ai":
-        limitations.append("全部有效文字按时间顺序分批处理，综合只使用经校验的下级结果。消息 ID 校验确认来源存在，不证明解释正确。")
+        limitations.append("档案内所选日期的有效文字按时间分批处理，综合只使用经校验的下级结果。消息 ID 校验确认来源存在，不证明解释正确。")
     else:
         limitations.append("本地模式使用描述性统计和词句规则，未标记不等于情感中性。")
         limitations.append("本地词句候选使用公开的关键词规则，可能遗漏、误匹配或包含否定、引用；词句出现不代表真实态度。")

@@ -110,6 +110,21 @@ class VisibleScopeTests(unittest.TestCase):
         for invalid in (None, "2026-01-31", "2026-01-31T01:30+00:00", "2026-01-31T09:00+08:00"):
             self.assertEqual(_excerpt_range(dict(values, end=invalid), "秒", "2026-01-31"), "2026-01-31")
 
+    def test_other_partial_sources_report_adjacent_messages_without_claiming_mac_capture(self):
+        self.rows = self.rows[:2]
+        self.manifest["messageCount"] = len(self.rows)
+        for scope in ("partial", "selected_messages_only", "screenshots_only"):
+            with self.subTest(scope=scope):
+                self.manifest["historyCompleteness"] = scope
+                self.save()
+                job = prepare_analysis(self.source, "friend", {"mode": "local"})
+                result = analyze_prepared(job, log=lambda _: None)
+                html = Path(write_report(result, self.root / scope)).read_text(encoding="utf-8")
+                for text in ("段首条数", "换人次数", "无法据此判断谁更主动", "档案内", "选段中的发言顺序"):
+                    self.assertIn(text, html)
+                for text in ("会话开启数", "回复样本数", "按回复方归类", "全部有效消息", "Mac 客户端"):
+                    self.assertNotIn(text, html)
+
     def test_confirmed_qq_zip_and_online_preview_declare_restricted_coverage(self):
         self.manifest["platform"] = "QQ"
         self.save()

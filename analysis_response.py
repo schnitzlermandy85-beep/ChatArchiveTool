@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 
+from analysis_input import limited_history
 from analysis_prompts import output_limits
 
 
@@ -59,6 +60,40 @@ def _unsupported_psychology(value):
     return False
 
 
+_WHOLE_HISTORY = re.compile(r"(?:完整|全部|所有)的?(?:聊天|对话|交流|沟通)?历史|(?:完整|全部|所有)的?(?:聊天|对话)记录")
+_PRECISE_CLOCK = re.compile(r"(?<!\d)\d{1,2}[:：]\d\d[:：]\d\d(?!\d)|\d{1,2}[时点]\d{1,2}分\d{1,2}秒")
+_SECONDS = r"(?:\d{1,6}(?:\.\d+)?|[零一二两三四五六七八九十百半几]{1,6})毫?秒钟?"
+_REPLY = r"(?:回[复应]|回消息|回了|答复|回答|作答)"
+_UNSUPPORTED_SEQUENCE = re.compile(
+    r"(?:发起|开启)(?:了|过)?(?:这段|这次|本次|本段|新的|[\d一二两三四五六七八九十多]+次)?(?:聊天|对话|会话|交谈|联系)"
+    r"|(?:对话|聊天|会话|实际|真正)的?发起[人者方]|(?:经常|总是|往往|通常)主动联系"
+    r"|(?:更|较|最)(?:加|为)?主动(?=$|[的些了]|联系|沟通)|主动性(?:更|较|最)?[高强]"
+    r"|(?:换人|相邻|发送者切换)(?:发言|消息|的消息|本身)?(?:就|足以)?(?:是|即|说明|证明|代表|意味着|等于)"
+    rf"(?:是|为|了|一次|明确的?|对方|本人|P[12]|作出){{0,4}}{_REPLY}"
+    rf"|秒回|(?:即时|立即|马上|立刻|迅速)(?:就)?{_REPLY}"
+    rf"|(?:{_REPLY}|间隔|时差|相隔|相距)[的共仅只用了耗时长速度平均中位数值延迟间隔大约为是不到在需达:：]{{0,12}}{_SECONDS}"
+    rf"|{_SECONDS}(?:之?[内后]|左右)?(?:对方|本人|P[12])?(?:就|便|才|给出|作出|相继)?{_REPLY}"
+)
+_DIRECT_REPLY = re.compile(
+    rf"(?:P[12]|本人|对方|另一方|明确|直接|作出|给出)了?{_REPLY}"
+    rf"|{_REPLY}了?(?:P[12]|本人|对方|另一方|问题|提问)"
+)
+_SCOPE_CAUTION = re.compile(
+    r"(?:无法|不能|难以|不宜|不足以|不代表|不意味|不等于|不可|并非|不是|未覆盖|未提供|未必|是否"
+    r"|不应|不必|无需|不用|不要求|避免|不要|缺少|缺乏|没有证据|并没有|下次|希望|期待).{0,14}$")
+
+
+def _asserts(pattern, value):
+    """Guard common positive claims, allowing explicit uncertainty in the same clause."""
+    for clause in re.split(r"[\n，,。；！？;!?]|但是|然而|不过|但|却", re.sub(r"[ \t]+", "", value)):
+        for match in pattern.finditer(clause):
+            if (_SCOPE_CAUTION.search(clause[:match.start()])
+                    or re.match(r"(?:仍|尚)?(?:未知|不明|无法判断|无法确认|不得而知)", clause[match.end():])):
+                continue
+            return True
+    return False
+
+
 def _passages(text, size=24):
     for i in range(len(text) - size + 1):
         yield text[i:i + size]
@@ -106,6 +141,9 @@ def validate_ai(result, prepared, allowed_ids=None, expected_people=None, partia
     allowed_ids = set(sample) if allowed_ids is None else set(allowed_ids)
     people = {person["id"] for person in prepared["preview"]["participants"]} if expected_people is None else set(expected_people)
     redact = prepared["_redact"]
+    quality = prepared["preview"].get("quality", {})
+    limited = limited_history(quality)
+    minute = quality.get("timestampPrecision") == "minute"
     # Index only the bounded response, never all the source messages referred
     # to in a merge. This literal match cannot catch paraphrases or short quotes.
     passages = set()
@@ -115,6 +153,10 @@ def validate_ai(result, prepared, allowed_ids=None, expected_people=None, partia
             raise ValueError("AI_INVALID_SCHEMA")
         if _unsupported_psychology(value):
             raise ValueError("AI_UNSUPPORTED_DIAGNOSIS")
+        if ((limited and _asserts(_WHOLE_HISTORY, value))
+                or (minute and _asserts(_PRECISE_CLOCK, value))
+                or ((limited or minute) and _asserts(_UNSUPPORTED_SEQUENCE, value))):
+            raise ValueError("AI_UNSUPPORTED_SCOPE")
         passages.update(_passages(value))
         return redact(value.strip(), False)
 
@@ -157,6 +199,9 @@ def validate_ai(result, prepared, allowed_ids=None, expected_people=None, partia
             "evidenceIds": evidence,
             **_interpretation(finding, evidence, framework, source_results),
         })
+        if ((limited or minute) and len({sample[mid]["participantId"] for mid in evidence}) < 2
+                and any(_asserts(_DIRECT_REPLY, finding[field]) for field in ("observation", "interpretation"))):
+            raise ValueError("AI_INVALID_EVIDENCE")
     validated_portraits, seen = [], set()
     for portrait in portraits:
         if not isinstance(portrait, dict):

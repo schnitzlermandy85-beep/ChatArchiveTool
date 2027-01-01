@@ -156,11 +156,17 @@ def _reply(row):
 def _join_edges(refs, messages, members, stop):
     edges = Counter()
     unknown = own = 0
-    for source, mid, uid in refs:
+    for source, mid, uid, latest_reply in refs:
         _check(stop)
         targets = set()
         if mid:
-            targets.add(messages.get(mid))
+            author, earliest_target = messages.get(mid, (None, None))
+            # A matching user ID cannot rescue an impossible message link.
+            # Unknown times and equal labels provide no evidence of order.
+            if earliest_target is not None and latest_reply is not None and earliest_target > latest_reply:
+                unknown += 1
+                continue
+            targets.add(author)
         if uid:
             targets.add(members.get(uid))
         if not source or len(targets) != 1 or None in targets:
@@ -179,6 +185,11 @@ def analyze_group(folder, stop=None):
     scope, group = _scope(meta), _group_flag(meta)
     if group is False:
         raise ValueError("此档案未确认为群聊")
+    # An explicit archive-wide limit governs every row. Otherwise use each
+    # message's own precision so an unrelated coarse label cannot change
+    # whether a reference is accepted earlier or later in the input stream.
+    coarse_archive = (meta.get("timestampPrecision") == "minute" or
+                      (scope == _VISIBLE and meta.get("timestampPrecision") != "second"))
     speakers, months = Counter(), Counter()
     matrix = [[0] * 24 for _ in range(7)]
     days, refs = set(), []
@@ -208,16 +219,24 @@ def analyze_group(folder, stop=None):
                         members[key] = None
         else:
             unknown += 1
+        precision = {}
+        when = _parse_time(row, visible=scope == _VISIBLE, quality=precision)
+        earliest = latest = when
+        if when and (coarse_archive or precision.get("timestampPrecision") == "minute"):
+            # The minute label represents an interval. Keep only the end
+            # needed for each side of the join, never infer order from lines.
+            meta["timestampPrecision"] = "minute"
+            earliest = when.replace(second=0, microsecond=0)
+            latest = when.replace(second=59, microsecond=999999)
         mid = _token(row.get("id"))
         if mid:
             if mid in messages:
                 raise ValueError("群聊档案存在重复消息编号，无法可靠核对引用")
-            messages[mid] = who
+            messages[mid] = (who, earliest)
         if (reply := _reply(row)) is not None:
-            refs.append((who, *reply))
+            refs.append((who, *reply, latest))
         if any(isinstance(row.get(k), str) and row[k].strip() for k in ("text", "voiceText", "analysisText")):
             texts += 1
-        when = _parse_time(row, visible=scope == _VISIBLE, quality=meta)
         if when:
             matrix[when.weekday()][when.hour] += 1
             day = when.date().isoformat()
@@ -387,16 +406,16 @@ def _replies(stats):
     if status == "missing":
         return '<p>档案没有结构化的引用或回复标记。无法判断成员间是否发生过回复，因此不绘制网络。</p>'
     if status == "unresolved":
-        return (f'<p>{candidates:,} 条消息带有引用或回复标记，均无法唯一确定双方。'
+        return (f'<p>{candidates:,} 条消息带有引用或回复标记，均无法核实。'
                 '没有可核实的跨成员回复，本次不绘制网络。</p>')
     if status == "self_only":
         return f'<p>{own:,} 条引用均为成员引用自己的消息。仅有自引用，不绘制跨成员回复网络。</p>'
     if status == "self_and_unresolved":
-        return (f'<p>已核实的 {own:,} 条均为自引用，另有 {unresolved:,} 条无法唯一确定双方。'
+        return (f'<p>已核实的 {own:,} 条均为自引用，另有 {unresolved:,} 条无法核实。'
                 '没有可核实的跨成员回复，本次不绘制网络。</p>')
     edges = stats["replyEdges"]
     note = (f'<p>{candidates:,} 条消息带有回复标记。其中 {known:,} 条为跨成员回复，'
-            f'{own:,} 条为自引用，{unresolved:,} 条无法唯一确定双方。</p>')
+            f'{own:,} 条为自引用，{unresolved:,} 条无法核实。</p>')
     limit = f'仅展示 {len(edges):,} 个方向中次数最多的 10 个。' if len(edges) > 10 else ""
     return (note + '<figure><div class="pair">' + _network(edges) + '</div>'
             '<figcaption><strong>图 3　明确引用与回复网络。</strong>箭头由发言者指向被回复者，'
@@ -460,6 +479,7 @@ def _render(data):
 <p class="quiet">人数仅反映有发言记录且可区分的成员。{names}条数受拆分习惯影响，不能衡量成员贡献或影响力。</p></section>
 <section class="{has_network}"><h2><span>02</span>谁在回复谁</h2>{_replies(s)}
 <p class="quiet">仅按明确的消息编号或发送者标记关联，每条消息最多计一次。相邻发言、文字相似或提及某人均不算回复。
+被引用的消息明确晚于回复时，计入无法核实。时间缺失或精度不足时，仅核对引用标记，不按文件顺序推测先后。
 导出工具可能丢失引用字段，统计结果无法覆盖所有对话。</p></section>
 <footer>统计在本机完成，未发送聊天记录。编号仅限本报告，跨报告请勿按编号追踪个人。分享前请检查日期和人数能否识别群体。</footer>
 </main><script>document.getElementById('print-report').addEventListener('click',()=>window.print())</script></body></html>"""

@@ -11,7 +11,7 @@ import json
 import math
 from pathlib import Path
 from typing import Any
-from analysis_input import archive_limitations
+from analysis_input import archive_limitations, limited_history
 from relationship_roles import RELATIONSHIPS as RELATIONSHIP_LABELS, ROLE_PROFILES, selected_self_role
 from report_figures import circadian_chart, sentiment_chart
 from report_excerpt import excerpt_figure
@@ -20,6 +20,7 @@ from report_monthly import monthly_figure
 from report_public import public_report
 
 
+DEMO_NOTICE = "本报告使用程序生成的示例对话，仅用于演示。"
 COLORS = ["#315878", "#318985", "#e99c61", "#786699", "#b76172", "#7da4bd", "#87949c"]
 TYPE_LABELS = {"text": "文字", "audio": "语音", "image": "图片", "video": "视频", "sticker": "表情", "file": "文件", "other": "其他"}
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
@@ -225,7 +226,8 @@ def _heatmaps(stats: dict) -> str:
 
 def _coverage_description(data: dict, stats: dict, ai_success: bool, failed: bool) -> str:
     coverage = data.get("coverage") or {}
-    visible = (data.get("quality") or {}).get("historyCompleteness") == "visible_messages_only"
+    quality = data.get("quality") or {}
+    visible = quality.get("historyCompleteness") == "visible_messages_only"
     eligible = _n(coverage.get("validTextMessageCount", stats.get("textMessageCount")))
     if not coverage:
         return f"有效文字消息共 {_number(eligible)} 条。" + ("AI 已完成文本解释；本次输入覆盖信息未提供。" if ai_success else "当前报告未调用 AI。" if not failed else "AI 分析未完成，采用本地描述性统计。")
@@ -238,10 +240,11 @@ def _coverage_description(data: dict, stats: dict, ai_success: bool, failed: boo
             and analyzed == eligible and completed == batches)
     if ai_success:
         lead = f"全部 {_number(eligible)} 条有效文字由 {_number(batches)} 个批次分析" if full else f"本次选取 {_number(sent)} / {_number(eligible)} 条有效文字进行分析"
-        return ("可见选段内" if visible else "") + lead + f"，已完成 {_number(completed)} 批。" + (f"另有 {_number(omitted)} 条文字未参与 AI 分析。" if omitted else "")
+        prefix = "可见选段内" if visible else "档案内" if limited_history(quality) else ""
+        return prefix + lead + f"，已完成 {_number(completed)} 批。" + (f"另有 {_number(omitted)} 条文字未参与 AI 分析。" if omitted else "")
     if failed:
         return f"AI 分析未完成。本次计划覆盖 {_number(eligible)} 条有效文字、{_number(batches)} 个批次，已完成 {_number(completed)} 批、{_number(analyzed)} 条文字。本报告采用本地统计结果。"
-    scope = "可见选段中时间有效的消息" if visible else "所选日期范围的全部有效消息"
+    scope = "可见选段中时间有效的消息" if visible else "档案内符合所选日期且时间有效的消息"
     return f"有效文字消息共 {_number(eligible)} 条。当前报告未调用 AI。本地行为统计覆盖{scope}。"
 
 
@@ -367,10 +370,11 @@ def _render(data: dict) -> str:
     generated = str(data.get("generatedAt") or "")[:19].replace("T", " ")
     coverage_description = _coverage_description(data, stats, ai_success, failed)
     visible = quality.get("historyCompleteness") == "visible_messages_only"
+    limited = limited_history(quality)
     precision = "秒" if quality.get("timestampPrecision") == "second" else "分钟"
     if start and start == end:
         range_label = start.isoformat()
-        if visible:
+        if limited:
             range_label = _excerpt_range(date_range, precision, range_label)
     framework = data.get("frameworkProfile") or {}
     dimension_names = {item["id"]: item["name"] for item in framework.get("dimensionDefinitions", [])}
@@ -448,12 +452,12 @@ def _render(data: dict) -> str:
     if sentiment:
         parts.append(_sentiment_description(sentiment, stats))
     parts.append('</section></div>')
-    compact = visible and bool(start) and start == end and stats.get("activeDays") == 1
+    compact = limited and bool(start) and start == end and stats.get("activeDays") == 1
     figures = _figures(stats, sentiment, people, visible=compact)
     if not compact:
         parts.append(figures)
-    table_title = '双人选段中的相邻发言' if visible else '双方发起与回应行为统计'
-    first, changes = ('段首条数', '换人次数') if visible else ('会话开启数', '回复样本数')
+    table_title = '双人选段中的相邻发言' if limited else '双方发起与回应行为统计'
+    first, changes = ('段首条数', '换人次数') if limited else ('会话开启数', '回复样本数')
     parts.append('<figure class="table-block wide" id="table-1">'
                  f'<figcaption class="figcaption" id="table-title"><strong>表 1　{table_title}</strong></figcaption>'
                  '<div class="table-scroll" role="region" tabindex="0" aria-labelledby="table-title">'
@@ -469,7 +473,7 @@ def _render(data: dict) -> str:
                      f'<td>{_e(_duration(response.get("medianSeconds"), minute_precision=minute_precision))}</td>'
                      f'<td>{_e(_duration(response.get("p90Seconds"), minute_precision=minute_precision))}</td></tr>')
     note = ('段首为选段中每个会话段的第一条消息。换人次数和间隔按段内相邻消息的后一位发送者统计。'
-            '间隔受可见范围和时间精度影响，不能据此认定回复关系或实际用时。' if visible else
+            '间隔受记录范围和时间精度影响，不能据此认定回复关系或实际用时。' if limited else
             '会话开启者为该段首条消息的发送者。回复间隔取同一段内发送者切换时的相邻消息时间差，按回复方归类。')
     parts.append(f'</tbody></table></div><p class="table-note">注　{note}“—”表示无样本。</p></figure>')
     if compact:
