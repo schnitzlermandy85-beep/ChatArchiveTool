@@ -83,6 +83,9 @@ class SessionWorkspace:
                 return {'sessions':files,'truncated':self.folders.truncated}
             if route == 'sessions/resolve':
                 return self.folders.resolve(_identifier(body))
+            if route == 'sessions/discard' and set(body) == {'ticket'}:
+                self.clients.discard(body['ticket'])
+                return {'ok': True}
             if route == 'sessions/clear' and not body:
                 self.folders.clear()
                 self.clients.clear()

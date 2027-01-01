@@ -215,11 +215,19 @@ class ClientSessions:
                 'count':len(rows), 'skipped':skipped, 'memberCount':len(people),
                 'participants':[] if group else [{'name':n,'count':c,'suggested':n==hint} for n,c in people.items()]}
 
-    def take(self, body):
+    def _require_preview(self, ticket):
         self.expire()
-        if not self.preview or self.preview[0] != body.get('ticket'):
+        if not self.preview or self.preview[0] != ticket:
             raise ValueError(EXPIRED)
-        _, selection, people = self.preview
+        return self.preview
+
+    def discard(self, ticket):
+        # A delayed return from an older dialog must not erase a newer preview.
+        self._require_preview(ticket)
+        self.preview = None
+
+    def take(self, body):
+        _, selection, people = self._require_preview(body.get('ticket'))
         if body.get('groupChat') is True and 'selfIndex' not in body:
             selection.group = True
         elif (not selection.group and 'groupChat' not in body and type(body.get('selfIndex')) is int

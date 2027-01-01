@@ -20,6 +20,9 @@
 #sessions-note { background:var(--fill); color:var(--text); padding:13px; margin-top:16px; border-radius:10px }
 #sessions-note.warning { background:var(--sand);color:var(--warm) }
 #sessions-choices,#sessions-review { margin-top:17px }
+.sessions-review-heading { display:flex; gap:12px; align-items:center; justify-content:space-between }
+#sessions-back { display:flex; flex-shrink:0; align-items:center; gap:5px; min-height:40px }
+#sessions-back svg { width:15px; height:15px; transform:rotate(180deg) }
 #sessions-items { max-height:min(42vh,400px); overflow:auto; margin-top:10px }
 #sessions-items button {
   width:100%; display:flex; justify-content:space-between; align-items:center; text-align:left; flex-wrap:wrap;

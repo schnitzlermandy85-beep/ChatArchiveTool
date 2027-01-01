@@ -171,6 +171,43 @@ class ClientSessionTests(unittest.TestCase):
         self.helper.assert_not_called()
         self.assertFalse(self.output.exists())
 
+    def test_discard_revokes_only_the_current_preview_and_keeps_the_list(self):
+        choice = self.listed('WeChat')
+        first = self.read(choice)
+        old = {'ticket': first['ticket']}
+        self.helper.reset_mock()
+        self.assertEqual(self.post('sessions/discard', old), {'ok': True})
+        self.post('sessions/discard', old, 400)
+        self.post('sessions/export', self.export_body(first, selfIndex=1), 400)
+        self.helper.assert_not_called()
+        self.assertEqual(self.history(), [])
+
+        # A delayed Back action from the first review cannot cancel the next one.
+        current = self.read(choice)
+        self.assertNotEqual(current['ticket'], old['ticket'])
+        ticket = {'ticket': current['ticket']}
+        self.helper.reset_mock()
+        self.post('sessions/discard', ticket, 403, authenticated=False)
+        for payload in (old, {}, {'ticket': ''}, {'ticket': None}, {'ticket': []},
+                        {'id': current['ticket']}, dict(ticket, platform='WeChat')):
+            with self.subTest(payload=payload):
+                self.post('sessions/discard', payload, 400)
+        self.helper.assert_not_called()
+        self.export('WeChat', self.export_body(current, selfIndex=1))
+
+    def test_discard_does_not_extend_the_existing_list_deadline(self):
+        with patch('mac_sessions.time') as clock:
+            clock.monotonic.return_value = 100
+            choice = self.listed('QQ')
+            preview = self.read(choice)
+            self.helper.reset_mock()
+            clock.monotonic.return_value += mac_sessions.TTL - 1
+            self.assertEqual(self.post('sessions/discard', {'ticket': preview['ticket']}), {'ok': True})
+            clock.monotonic.return_value += 1
+            self.post('sessions/read', choice, 400)
+            self.helper.assert_not_called()
+        self.assertFalse(self.output.exists())
+
     def test_reread_revokes_ticket_and_refuses_injected_export_data(self):
         choice = self.listed('WeChat')
         first = self.read(choice)
@@ -201,6 +238,7 @@ class ClientSessionTests(unittest.TestCase):
             preview = self.read(current)
             self.helper.reset_mock()
             clock.monotonic.return_value += mac_sessions.TTL + 1
+            self.post('sessions/discard', {'ticket': preview['ticket']}, 400)
             self.post('sessions/export', self.export_body(preview, groupChat=True), 400)
             self.post('sessions/read', current, 400)
             self.helper.assert_not_called()

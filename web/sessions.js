@@ -10,6 +10,7 @@ function setupSessions(config) {
   populateRoleMenu($('client-role'), roles);
   let source, client, items = [], preview, busy = false, generation = 0, limited = false;
   let saved, savedFlow, refreshing = false;
+  const clientGuide = '通过 Mac 辅助功能读取会话列表。选中会话会切换客户端窗口，只读取可见且能核对的文字，确认后才保存。';
   const title = () => client === 'WeChat' ? '微信' : 'QQ';
   const say = (label, warning = false) => {
     $('sessions-note').hidden = !label;
@@ -84,14 +85,21 @@ function setupSessions(config) {
     if (preview) reviewControls();
     refresh();
   }
-  function reset() {
-    preview = null; items = []; limited = false;
-    list.replaceChildren(); search.value = '';
+  function clearReview() {
+    preview = null;
+    $('sessions-review').hidden = true;
     $('sessions-contact').textContent = $('sessions-coverage').textContent = '';
-    $('sessions-save-location').textContent = '';
+    $('sessions-save-location').textContent = $('sessions-save-location').title = '';
     $('sessions-self').replaceChildren();
-    $('sessions-review').hidden = $('sessions-choices').hidden = $('sessions-request').hidden = true;
     $('sessions-group').checked = false;
+    $('client-role').value = '';
+    setSelfRole('client');
+  }
+  function reset() {
+    clearReview();
+    items = []; limited = false;
+    list.replaceChildren(); search.value = '';
+    $('sessions-choices').hidden = $('sessions-request').hidden = true;
     say('');
   }
   function help(data) {
@@ -110,6 +118,7 @@ function setupSessions(config) {
   function review(data) {
     preview = data;
     $('sessions-choices').hidden = true;
+    dialog.scrollTop = 0;
     $('sessions-guide').textContent='核对来源、范围和身份。确认后会在本机保存档案并生成报告。';
     $('sessions-review').hidden = false;
     $('sessions-contact').textContent = data.name;
@@ -125,6 +134,23 @@ function setupSessions(config) {
     say('');
     reviewControls();
   }
+  $('sessions-back').onclick = async () => {
+    if (!preview || busy) return;
+    const ticket = preview.ticket;
+    await task('正在清除本次选段…', async valid => {
+      await api('sessions/discard', {ticket});
+      if (!valid()) return;
+      clearReview();
+      $('sessions-guide').textContent = clientGuide;
+      $('sessions-choices').hidden = false;
+      dialog.scrollTop = 0;
+      say('');
+    });
+    if (dialog.open && !busy && !$('sessions-choices').hidden) {
+      search.focus({preventScroll:true});
+      search.select();
+    }
+  };
   function updateLocation() {
     const path=$('output').value;
     const location=$('sessions-save-location');
@@ -207,12 +233,13 @@ function setupSessions(config) {
   };
   function open(type) {
     if (workspaceBusy() || busy) return;
+    const filter = dialog.open && type==='client' && source===type && client===platform ? search.value : '';
     source=type; client=platform;
     const folder=type==='folder';
     reset();
+    search.value=filter;
     $('sessions-title').textContent=folder?'从导出目录选择会话':'从'+title()+'窗口选择会话';
-    $('sessions-guide').textContent=folder?'选择包含多份 QQ 或微信聊天导出的文件夹。只读取你选中的目录。':
-      '通过 Mac 辅助功能读取会话列表。选中会话会切换客户端窗口，只读取可见且能核对的文字，确认后才保存。';
+    $('sessions-guide').textContent=folder?'选择包含多份 QQ 或微信聊天导出的文件夹。只读取你选中的目录。':clientGuide;
     $('sessions-folders').hidden=folder;
     $('sessions-shots').hidden=folder || !config.screenshotAvailable;
     $('sessions-share').hidden=folder || client!=='WeChat' || !config.wechatShareBundled;
