@@ -4,7 +4,7 @@ import Foundation
 import CryptoKit
 
 enum SessionFailure: String, Error {
-    case invalid, permission, not_running, unavailable, stale, unverified, no_messages
+    case invalid, permission, not_running, unavailable, stale, unverified, ambiguous_window, no_messages
 
     var help: String {
         switch self {
@@ -14,8 +14,24 @@ enum SessionFailure: String, Error {
         case .unavailable: return "请展开客户端主窗口，显示最近会话并关闭弹窗。如果客户端没有提供可访问的列表，请改用文件或截图导入。"
         case .stale: return "会话列表已变化，或存在同名会话。请刷新列表并重新选择。"
         case .unverified: return "会话标题、选中状态或消息内容尚未稳定。请在客户端手动打开目标会话，等消息更新后重新选择。"
+        case .ambiguous_window: return "无法核对原会话窗口。请只保留目标主窗口，手动打开原会话后再读取。"
         case .no_messages: return "当前可见消息缺少可核对的时间、发送者或正文。请在客户端显示完整消息，或使用聊天导出文件和截图导入。"
         }
+    }
+}
+
+enum SessionCommand: String {
+    case status, request, list, read, extend
+
+    init(arguments: [String]) throws {
+        guard arguments.count >= 2, let command = Self(rawValue: arguments[0]) else { throw SessionFailure.invalid }
+        if command == .read || command == .extend {
+            guard arguments.count == 3, arguments[2].utf8.count == 64,
+                  arguments[2].allSatisfy({ "0123456789abcdef".contains($0) }) else { throw SessionFailure.invalid }
+        } else if arguments.count != 2 {
+            throw SessionFailure.invalid
+        }
+        self = command
     }
 }
 
@@ -206,16 +222,49 @@ struct SessionWindow {
         return VerifiedPane(element: panes[0], selected: selected)
     }
 
-    private static func capture(_ pane: VerifiedPane, excluding previous: [ChatElement]) throws -> VisibleTranscript {
-        let rows = try pane.element.children(visibleOnly: true)
-        // A new header can precede replacement of the previous chat's rows.
-        // Reject even a partially recycled page before reading any row text.
-        for row in rows where previous.contains(where: { $0.sameElement(as: row) }) {
-            throw SessionFailure.unverified
+    private static func verifiedMessages(_ match: SessionEntry, pane: VerifiedPane, previous: [ChatElement],
+                                         currentOnly: Bool, snapshot: () throws -> SessionWindow) throws -> [String: Any] {
+        // Reacquire all wrappers. Reusing a wrapper can return cached values.
+        func recheck() throws -> VerifiedPane {
+            let current = try snapshot()
+            guard let entry = current.entries.first(where: { $0.id == match.id }),
+                  let check = try current.verifiedPane(entry), check.selected == pane.selected,
+                  !currentOnly || check.element.sameElement(as: pane.element)
+            else { throw SessionFailure.unverified }
+            return check
         }
-        var transcript = VisibleTranscript()
-        for row in rows { try transcript.consume(row) }
-        return transcript
+        func capture(_ visible: VerifiedPane) throws -> VisibleTranscript {
+            let rows = try visible.element.children(visibleOnly: true)
+            // A new header can precede replacement of the previous chat's rows.
+            // Reject even a partially recycled page before reading any row text.
+            for row in rows where previous.contains(where: { $0.sameElement(as: row) }) {
+                throw SessionFailure.unverified
+            }
+            // Manual paging can race with the client switching conversations
+            // while AX enumerates the visible rows. Check before reading text.
+            if currentOnly { _ = try recheck() }
+            var transcript = VisibleTranscript()
+            for row in rows { try transcript.consume(row) }
+            return transcript
+        }
+        let first = try capture(pane)
+        let transcript = try capture(recheck())
+        guard first.matches(transcript) else { throw SessionFailure.unverified }
+        _ = try recheck() // The user may have switched during the second read.
+        guard !transcript.messages.isEmpty else { throw SessionFailure.no_messages }
+        var result: [String: Any] = ["ok": true, "name": match.name, "scope": "visible",
+                                     "messages": transcript.messages, "skipped": transcript.skipped]
+        if let flag = match.isGroup { result["isGroup"] = flag }
+        return result
+    }
+
+    // Only the user may navigate before a continuation. There is no path
+    // from this entry point to selection, activation or transition retries.
+    static func extend(_ id: String, snapshot: () throws -> SessionWindow) throws -> [String: Any] {
+        let current = try snapshot()
+        guard let target = current.entries.first(where: { $0.id == id }) else { throw SessionFailure.stale }
+        guard let pane = try current.verifiedPane(target) else { throw SessionFailure.unverified }
+        return try verifiedMessages(target, pane: pane, previous: [], currentOnly: true, snapshot: snapshot)
     }
 
     static func read(_ id: String, snapshot: () throws -> SessionWindow,
@@ -244,24 +293,7 @@ struct SessionWindow {
                 continue
             }
             if let opened = alreadyOpen, opened.selected != pane.selected { throw SessionFailure.unverified }
-            let first = try capture(pane, excluding: previous)
-            // Reacquire the window and all wrappers, including the visible
-            // rows. Reusing the first wrappers would compare cached values.
-            func recheck() throws -> VerifiedPane {
-                let current = try snapshot()
-                guard let entry = current.entries.first(where: { $0.id == id }),
-                      let check = try current.verifiedPane(entry), check.selected == pane.selected
-                else { throw SessionFailure.unverified }
-                return check
-            }
-            let transcript = try capture(recheck(), excluding: previous)
-            guard first.matches(transcript) else { throw SessionFailure.unverified }
-            _ = try recheck() // The user may have switched during the second read.
-            guard !transcript.messages.isEmpty else { throw SessionFailure.no_messages }
-            var result: [String: Any] = ["ok": true, "name": match.name, "scope": "visible",
-                                         "messages": transcript.messages, "skipped": transcript.skipped]
-            if let flag = match.isGroup { result["isGroup"] = flag }
-            return result
+            return try verifiedMessages(match, pane: pane, previous: previous, currentOnly: false, snapshot: snapshot)
         }
         throw SessionFailure.unverified
     }

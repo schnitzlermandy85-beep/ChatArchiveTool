@@ -34,6 +34,14 @@ private final class AccessibleElement: ChatElement {
         return CFEqual(element, other.element)
     }
 
+    func hasOnlyWindow(_ window: AccessibleElement) -> Bool {
+        // Compare references only. Never walk any other window's contents.
+        guard let windows = attribute("AXWindows") as? NSArray, windows.count == 1,
+              let candidate = windows.firstObject,
+              CFGetTypeID(candidate as CFTypeRef) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(candidate as CFTypeRef, window.element)
+    }
+
     func mainWindow() throws -> AccessibleElement {
         guard let raw = attribute("AXMainWindow"), CFGetTypeID(raw) == AXUIElementGetTypeID()
         else { throw SessionFailure.unavailable }
@@ -107,15 +115,10 @@ private final class AccessibleElement: ChatElement {
 enum SessionTool {
     private static func handle(_ args: [String]) throws -> [String: Any] {
         let clients = ["WeChat": "com.tencent.xinWeChat", "QQ": "com.tencent.qq"]
-        guard args.count >= 2, let identifier = clients[args[1]],
-              ["status", "request", "list", "read"].contains(args[0]),
-              args.count == (args[0] == "read" ? 3 : 2) else { throw SessionFailure.invalid }
-        let command = args[0]
-        if command == "read" && (args[2].count != 64 || !args[2].allSatisfy({ "0123456789abcdef".contains($0) })) {
-            throw SessionFailure.invalid
-        }
+        let command = try SessionCommand(arguments: args)
+        guard let identifier = clients[args[1]] else { throw SessionFailure.invalid }
         let trusted: Bool
-        if command == "request" {
+        if command == .request {
             // The UI exposes this command only via the user's permission button.
             // The prompt is asynchronous; the next status call sees the decision.
             let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -125,7 +128,7 @@ enum SessionTool {
         }
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
             .filter { !$0.isTerminated && $0.processIdentifier > 0 }
-        if command == "status" || command == "request" {
+        if command == .status || command == .request {
             return ["ok": true, "running": !apps.isEmpty, "trusted": trusted]
         }
         guard trusted else { throw SessionFailure.permission }
@@ -133,7 +136,7 @@ enum SessionTool {
         guard apps.count == 1, !app.isHidden else { throw SessionFailure.unavailable }
         let root = AccessibleElement(AXUIElementCreateApplication(app.processIdentifier))
         let firstWindow = try root.mainWindow()
-        // list and read are separate launches. Only use stable client and
+        // Requests are separate launches. Only use stable client and
         // window metadata across processes, never the helper's object hashes.
         let context = [identifier, String(app.processIdentifier),
                        String(app.launchDate?.timeIntervalSince1970 ?? 0),
@@ -143,14 +146,21 @@ enum SessionTool {
             guard !app.isTerminated, !app.isHidden else { throw SessionFailure.stale }
             let window = try root.mainWindow()
             guard CFEqual(firstWindow.element, window.element) else { throw SessionFailure.stale }
+            if command == .extend {
+                guard window.identifier == firstWindow.identifier else { throw SessionFailure.stale }
+                if window.identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   !root.hasOnlyWindow(window) { throw SessionFailure.ambiguous_window }
+            }
             return try SessionWindow(context: context, window: window)
         }
 
-        if command == "list" {
+        if command == .list {
             let active = try snapshot()
             guard !active.entries.isEmpty || active.omittedNames > 0 else { throw SessionFailure.unavailable }
             return ["ok": true, "sessions": active.entries.map(\.summary), "omittedNames": active.omittedNames]
         }
+        if command == .extend { return try SessionWindow.extend(args[2], snapshot: snapshot) }
+        guard command == .read else { throw SessionFailure.invalid }
         return try SessionWindow.read(args[2], snapshot: snapshot)
     }
 

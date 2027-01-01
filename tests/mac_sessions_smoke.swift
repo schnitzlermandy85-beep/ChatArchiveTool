@@ -60,6 +60,76 @@ private func expect(_ code: SessionFailure, _ operation: () throws -> Void) thro
 
 @main
 private enum Tests {
+    static func manualContinuation() throws {
+        let target = Node("AXStaticText", "session_item_原会话")
+        target.label = "群聊"
+        target.selected = true
+        let other = Node("AXStaticText", "session_item_其他人")
+        let list = Node("AXList", "session_list", "", [target, other])
+        let header = Node("AXStaticText", "chat_title", "原会话")
+        let visible = message("甲", "2026-01-01 10:00", "用户上翻后的文字")
+        let foreign = message("乙", "2026-01-01 10:01", "不能读取")
+        let pane = Node("AXTable", "chat_message_list", "", [visible])
+        let window = Node("AXWindow", "", "", [list, header, pane])
+        func snapshot() throws -> SessionWindow { try SessionWindow(context: "app/42/window", window: window) }
+        let id = try snapshot().entries[0].id
+        let command = try SessionCommand(arguments: ["extend", "QQ", id])
+        precondition(command == .extend)
+        for args in [[], ["extend"], ["extend", "QQ"], ["extend", "QQ", id, "extra"],
+                     ["extend", "QQ", String(repeating: "G", count: 64)], ["read", "WeChat", "short"],
+                     ["status", "WeChat", id], ["scroll", "QQ", id]] {
+            try expect(.invalid) { _ = try SessionCommand(arguments: args) }
+        }
+        let result = try SessionWindow.extend(id, snapshot: snapshot)
+        precondition(pane.reads == [true, true] && visible.reads == [false, false])
+        let opened = try SessionWindow.read(id, snapshot: snapshot, pause: {})
+        precondition((result as NSDictionary).isEqual(to: opened))
+        precondition(result["isGroup"] as? Bool == true && result["scope"] as? String == "visible")
+        pane.reads.removeAll()
+
+        // A different open chat, a changed context or a duplicate title must
+        // be rejected without touching the pane or activating the original.
+        pane.nodes = [foreign]
+        header.value = "其他人"
+        target.selected = false
+        other.selected = true
+        try expect(.unverified) { _ = try SessionWindow.extend(id, snapshot: snapshot) }
+        header.value = "原会话"
+        target.selected = nil
+        try expect(.unverified) { _ = try SessionWindow.extend(id, snapshot: snapshot) }
+        other.selected = false
+        try expect(.stale) {
+            _ = try SessionWindow.extend(id, snapshot: { try SessionWindow(context: "app/42/new", window: window) })
+        }
+        list.nodes.append(Node("AXStaticText", "session_item_原会话"))
+        try expect(.stale) { _ = try SessionWindow.extend(id, snapshot: snapshot) }
+        list.nodes.removeLast()
+        precondition(pane.reads.isEmpty && foreign.reads.isEmpty)
+
+        // The title may change while enumerating visible row references.
+        // Never inspect the newly active conversation's row fields.
+        pane.onRead = { header.value = "其他人" }
+        try expect(.unverified) { _ = try SessionWindow.extend(id, snapshot: snapshot) }
+        precondition(foreign.reads.isEmpty)
+        header.value = "原会话"
+        let replacement = Node("AXTable", "chat_message_list", "", [foreign])
+        pane.onRead = { window.nodes[2] = replacement }
+        try expect(.unverified) { _ = try SessionWindow.extend(id, snapshot: snapshot) }
+        precondition(foreign.reads.isEmpty && replacement.reads.isEmpty)
+        window.nodes[2] = pane
+        pane.nodes = [visible]
+        pane.reads.removeAll()
+        pane.onRead = {
+            if pane.reads.count == 2 { pane.nodes = [message("甲", "2026-01-01 10:00", "滚动尚未停止")] }
+        }
+        try expect(.unverified) { _ = try SessionWindow.extend(id, snapshot: snapshot) }
+        pane.onRead = nil
+        pane.nodes = [visible]
+        let stable = try SessionWindow.extend(id, snapshot: snapshot)
+        precondition((stable as NSDictionary).isEqual(to: result))
+        precondition([target, other, list, pane, window].allSatisfy { $0.selections == 0 })
+    }
+
     static func filteredSelectionAndNames() throws {
         let name = Node("AXStaticText", "session_name", "目标")
         let target = Node("AXRow", "", "", [name, Node("AXStaticText", "message_text", "私密预览")])
@@ -270,6 +340,7 @@ private enum Tests {
     }
 
     static func main() throws {
+        try manualContinuation()
         visibleCollections()
         try filteredSelectionAndNames()
         try labelledPreviewsAndSeparators()
