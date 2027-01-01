@@ -13,11 +13,24 @@ function setupIntake() {
     if (field === 'source') return 'source-' + platform;
     if (field === 'analysis-archive') return field;
   }
-  function bindReview(field, path, key) {
+  const fields = ['source', 'analysis-archive'];
+  const folderFor = field => {
+    const review = reviews.get(fieldKey(field));
+    return review && review.path === $(field).value ? review.folder : '';
+  };
+  function refreshFolders(disabled) {
+    for (const field of fields) {
+      const button = $(field + '-reselect');
+      button.hidden = !folderFor(field);
+      if (disabled !== undefined) button.disabled = disabled;
+    }
+  }
+  function bindReview(field, path, key, folder) {
     const slot = fieldKey(field);
     // An explicit edit or a new unreviewed selection must not inherit a
     // previous review, even if the user enters the same path again.
-    if (slot) reviews.set(slot, key ? {path, key} : null);
+    if (slot) reviews.set(slot, key ? {path, key, folder} : null);
+    refreshFolders();
   }
   window.clearSourceReview = field => bindReview(field);
   window.currentSourceReview = (path, field = activeView === 'analysis' ? 'analysis-archive' : 'source') => {
@@ -48,7 +61,7 @@ function setupIntake() {
     if (!response.ok) throw new Error(info.error || '读取文件失败');
     return info;
   }
-  async function accept(input, replace = false, sourceReview) {
+  async function accept(input, replace = false, sourceReview, folder) {
     if (accepting || workspaceBusy() || importFields.pending) {
       toast('请先完成当前任务，再打开聊天文件。');
       return false;
@@ -86,7 +99,7 @@ function setupIntake() {
         showView('analysis');
         updateAnalysisMode('local');
         $('analysis-archive').value = info.path;
-        bindReview('analysis-archive', info.path, sourceReview);
+        bindReview('analysis-archive', info.path, sourceReview, folder);
         $('analysis-begin').value = $('analysis-end').value = $('analysis-custom-prompt').value = '';
         invalidateAnalysisArchive();
         return await inspectAnalysisArchive();
@@ -97,7 +110,7 @@ function setupIntake() {
       mode = 'import';
       updatePlatform();
       $('source').value = info.path;
-      bindReview('source', info.path, sourceReview);
+      bindReview('source', info.path, sourceReview, folder);
       if (platform === 'QQ') $('media').value = '';
       importFields.reset(info.kind, info.groupChat === true);
       flowUI?.prepareNext();
@@ -127,7 +140,11 @@ function setupIntake() {
       if (path) await accept(path, true);
     } catch (error) { toast(error.message); }
   });
-  for (const field of ['source', 'analysis-archive']) {
+  for (const field of fields) {
+    $(field + '-reselect').onclick = () => {
+      const folder = folderFor(field);
+      if (folder) window.sessionPanel?.openFolder(folder);
+    };
     $(field).addEventListener('input', () => {
       window.clearSourceReview(field);
       if (field === 'source') message('');
@@ -155,4 +172,5 @@ function setupIntake() {
   }
   // Install the native handoff only after the app and tutorial are ready.
   window.receiveChatFile = accept;
+  return {refreshFolders};
 }

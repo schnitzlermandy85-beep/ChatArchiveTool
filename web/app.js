@@ -99,6 +99,8 @@ function ready() {
 }
 function refreshReadiness() {
   const busy = workspaceBusy();
+  for (const id of ['open-archive', 'open-folder', 'nav-archive', 'analyze-export'])
+    $(id).disabled = busy || !state.result;
   $('intake-start').disabled = busy || !!importFields?.pending;
   $('try-demo').hidden = !demoArchive || !['export', 'analysis'].includes(activeView);
   $('try-demo').disabled = busy;
@@ -284,7 +286,6 @@ function renderState(data) {
     data.messageCount === null || data.messageCount === undefined ? '—' : data.messageCount.toLocaleString();
   $('voice-count').textContent =
     data.voiceCount === null || data.voiceCount === undefined ? '—' : data.voiceCount.toLocaleString();
-  for (const id of ['open-archive', 'open-folder', 'nav-archive']) $(id).disabled = !data.result;
   $('result-notes').hidden = true;
   if (status === 'complete' && data.summary) {
     const voices = data.summary.voiceTranscription || {};
@@ -302,7 +303,6 @@ function renderState(data) {
     }
   }
   $('after-export-analysis').hidden = !data.result || data.summary?.analysisEligible === false;
-  $('analyze-export').disabled = workspaceBusy();
   renderAnalysisState(data);
   renderLogs(data.logs || []);
   refreshReadiness();
@@ -471,7 +471,7 @@ $('analysis-ai-start').addEventListener('click', async () => {
   }
 });
 $('analysis-open-report').addEventListener('click', () => {
-  if (!state.analysisResult) return;
+  if (workspaceBusy() || !state.analysisResult) return;
   if (state.analysisHistoryId) openHistoryReport(state.analysisHistoryId);
   else window.open('/analysis/report.html', '_blank', 'noopener');
 });
@@ -629,8 +629,8 @@ const appConfig = api('config');
     await stateSync.start();
     const openExport = setupExportRoutes(config);
     if (typeof setupOnboarding === 'function') setupOnboarding(config, openExport);
-    if (typeof setupIntake === 'function') setupIntake();
-    if (typeof setupSessions === 'function') setupSessions(config);
+    const intake = typeof setupIntake === 'function' ? setupIntake() : null;
+    if (typeof setupSessions === 'function') setupSessions(config, intake);
   } catch (e) {
     toast(e.message);
   }

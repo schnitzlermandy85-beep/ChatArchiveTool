@@ -520,6 +520,9 @@
                   </button>
                 </div>
                 <p id="import-hint" class="field-hint"></p>
+                <button type="button" id="source-reselect" class="text-button reselect" aria-haspopup="dialog" hidden>
+                  <svg aria-hidden="true"><use href="#i-folder" /></svg>从同一目录重选会话
+                </button>
                 <div id="media-field">
                   <div class="field-label">
                     <label for="media">媒体 ZIP <span>选填</span></label>
@@ -1045,6 +1048,9 @@
               <p id="analysis-import-hint" class="field-hint">
                 支持本工具的档案及 QQChatExporter 分块目录，含已有语音转写。
               </p>
+              <button type="button" id="analysis-archive-reselect" class="text-button reselect" aria-haspopup="dialog" hidden>
+                <svg aria-hidden="true"><use href="#i-folder" /></svg>从同一目录重选会话
+              </button>
               <div id="analysis-loaded" class="archive-loaded" hidden>
                 <svg><use href="#i-check" /></svg>
                 <div>

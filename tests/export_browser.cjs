@@ -142,10 +142,29 @@ const out = process.env.CHATARCHIVE_SCREENSHOTS;
     assert.match(await p.textContent('#analysis-self option:checked'), /阿岚/);
     assert.equal(await p.inputValue('#analysis-role'), 'parent_child');
     await p.selectOption('#analysis-role', 'classmate');
-    const [started] = await Promise.all([p.waitForResponse(url.origin + '/api/analysis/start'), p.click('#analysis-prepare')]);
+    const route = url.origin + '/api/analysis/start';
+    let release, entered;
+    const held = new Promise(resolve => { release = resolve; });
+    const requested = new Promise(resolve => { entered = resolve; });
+    await p.route(route, async request => {
+      entered();
+      await held;
+      await request.continue();
+    }, {times:1});
+    const response = p.waitForResponse(route);
+    await p.click('#analysis-prepare');
+    await requested;
+    try {
+      for (const id of ['analysis-open-report', 'analysis-folder', 'analysis-evidence', 'open-archive'])
+        assert.ok(await p.isDisabled('#' + id), id);
+    } finally {
+      release();
+    }
+    const started = await response;
     assert.ok(started.ok(), await started.text());
     await p.waitForSelector('#analysis-open-report:enabled');
     assert.match(await p.textContent('#analysis-report-meta'), /3 条消息/);
+    assert.match(await p.textContent('#analysis-report-meta'), /同学/);
     await p.waitForFunction(() => !state.busy && state.analysisSummary?.relationshipLabel === '同学');
     assert.deepEqual(errors, []);
     console.log('PASS: both export routes, QQ resume after reload, automatic WeChat report, TXT/CSV, narrow layout, role change and AI handoff');

@@ -18,6 +18,9 @@ function createSessionList(select) {
     if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + ' KB';
     return (bytes / 1024 ** 2).toFixed(1) + ' MB';
   }
+  function countText(item) {
+    return Number.isInteger(item.count) ? item.count.toLocaleString() + ' 条' : '';
+  }
   function option(item) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -30,7 +33,7 @@ function createSessionList(select) {
     const platform = platformName[item.platform];
     const format = item.format || '';
     info.textContent = [platform && !format.startsWith(platform) ? platform : '', format, item.kind,
-      Number.isInteger(item.count) ? item.count.toLocaleString() + ' 条' : ''].filter(Boolean).join(' · ');
+      countText(item)].filter(Boolean).join(' · ');
     button.append(line, info);
     if (item.duplicateCount > 1) {
       const badge = document.createElement('span');
@@ -76,7 +79,9 @@ function createSessionList(select) {
     rows = data.sessions.map(item => ({
       item,
       terms: normalize([item.name, item.kind, platformName[item.platform], item.platform,
-        item.format, item.batchLabel, item.batchLabel?.replace(/\s/g, ''), item.modifiedAt].join(' ')),
+        item.format, item.batchLabel, item.batchLabel?.replace(/\s/g, ''), item.modifiedAt,
+        countText(item), Number.isInteger(item.count) ? item.count + '条' : '',
+        item.duplicateCount > 1 ? sizeText(item.sizeBytes) : ''].join(' ')),
     }));
     search.placeholder = folder ? '搜索会话、平台、批次或修改日期' : '搜索会话名或类型';
     for (const button of filters) {

@@ -42,6 +42,10 @@ function analysisReady() {
 }
 function refreshAnalysisReadiness() {
   const busy = workspaceBusy();
+  // Starting analysis takes two requests. A previous report may still be
+  // visible until the new task's first state response arrives.
+  for (const id of ['analysis-open-report', 'analysis-folder', 'analysis-evidence', 'demo-own'])
+    $(id).disabled = busy || !state.analysisResult;
   document
     .querySelectorAll('input[name="relationship"]')
     .forEach((el) => el.closest?.('label')?.classList.toggle('selected', el.checked));
@@ -430,10 +434,8 @@ function renderAnalysisState(data) {
     $('analysis-progress').value = data.progress;
     $('analysis-progress-label').textContent = Math.round(data.progress) + '%';
   }
-  $('analysis-open-report').disabled = !result;
   const summary = data.analysisSummary || {};
   $('demo-own').hidden = !result || !summary.demo || $('analysis-archive').value !== exampleLabel;
-  $('demo-own').disabled = workspaceBusy();
   if (result && summary.demo) {
     $('analysis-stage').textContent = '打开示例报告，查看互动图表和沟通建议。也可以将报告打印为 PDF。';
   }
@@ -449,7 +451,6 @@ function renderAnalysisState(data) {
     : '';
   $('analysis-folder').hidden = !result;
   $('analysis-evidence').hidden = !result || !data.evidenceAvailable;
-  $('analysis-evidence').disabled = workspaceBusy();
   const group = result && summary.relationship === 'group';
   if (group) {
     $('analysis-status-title').textContent = '群聊报告已生成';

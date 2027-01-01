@@ -5,6 +5,13 @@
 }
 #import-fields .text-button { min-height: 32px; }
 #import-fields .field-label span { margin-left: 5px; }
+.text-button.reselect {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+}
+.reselect svg { width: 16px; height: 16px; }
 #media-field { margin-top: 14px; }
 #export-save-card.import-messages-only .content-tags,
 #export-save-card.import-messages-only .voice-row,

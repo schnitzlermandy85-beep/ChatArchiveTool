@@ -2,7 +2,7 @@
 
 // Lists exist only in this window. Reading a Mac selection is distinct from
 // writing it to disk, and never inherits an AI prompt, token, or earlier consent.
-function setupSessions(config) {
+function setupSessions(config, intake) {
   const dialog = $('sessions-dialog');
   const picker = createSessionList(select);
   const search = $('sessions-search');
@@ -21,6 +21,7 @@ function setupSessions(config) {
   function refresh() {
     const disabled = busy || workspaceBusy() || !!importFields?.pending;
     $('folder-list').disabled = $('client-qq').disabled = $('client-wechat').disabled = disabled;
+    intake?.refreshFolders(disabled);
     pending.refresh();
   }
   function openWindow(sourcePlatform) {
@@ -29,7 +30,7 @@ function setupSessions(config) {
       return toast('请等待本次任务完成，再选择会话。');
     open('client', sourcePlatform);
   }
-  window.sessionPanel = {refresh, openWindow};
+  window.sessionPanel = {refresh, openWindow, openFolder: folder => open('folder', client, folder)};
   refresh();
 
   function controls(on) {
@@ -220,8 +221,9 @@ function setupSessions(config) {
         if (!valid()) return;
         await releaseScope();
         if (!valid()) return;
+        const origin = folderPath;
         close(false);
-        await window.receiveChatFile(info.path,true,info.sourceReview);
+        await window.receiveChatFile(info.path, true, info.sourceReview, origin);
       } else {
         const started = Date.now();
         const data=await api('sessions/read',{platform:client,id:item.id});
@@ -295,14 +297,14 @@ function setupSessions(config) {
     showChoices(await api('sessions/folder', {path:folderPath}), valid);
   }
 
-  function open(type, nextClient = client) {
+  function open(type, nextClient = client, previousFolder = '') {
     if (workspaceBusy() || busy || importFields?.pending || expired()) return;
     const folder = type === 'folder';
     const retry = dialog.open && source === type && client === nextClient;
     const ticket = preview?.ticket;
     source = type;
     client = nextClient;
-    if (!retry) folderPath = '';
+    if (!retry) folderPath = folder ? previousFolder : '';
     reset(retry);
     $('sessions-title').textContent = folder ? '从导出目录选择会话' : '从' + title() + '窗口选择会话';
     $('sessions-guide').textContent = folder ? '选择存放聊天记录的目录。搜索和筛选都在本机完成。' : clientGuide;
