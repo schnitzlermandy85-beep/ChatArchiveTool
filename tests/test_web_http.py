@@ -1,8 +1,10 @@
 """Exercise the desktop HTTP boundary on loopback with a synthetic controller."""
 from contextlib import closing, nullcontext
 from http.client import HTTPConnection
+import io
 import json
 from pathlib import Path
+import socket
 from threading import Event, Thread
 import unittest
 from unittest.mock import Mock, patch
@@ -10,6 +12,47 @@ from urllib.parse import quote
 
 from test_core import test_directory
 import web_app
+from web_http import DesktopHandler
+
+
+class DisconnectTests(unittest.TestCase):
+    def handler(self, raw=b''):
+        handler = DesktopHandler.__new__(DesktopHandler)
+        handler.rfile = io.BytesIO(raw)
+        handler.wfile = Mock()
+        handler.client_address = ('127.0.0.1', 12345)
+        handler.close_connection = False
+        return handler
+
+    def test_browser_can_abandon_a_connection_before_the_request_is_ready(self):
+        for error in (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            with self.subTest(error=error):
+                handler = self.handler()
+                handler.rfile = Mock()
+                handler.rfile.readline.side_effect = error()
+                handler.handle_one_request()
+                self.assertTrue(handler.close_connection)
+                handler.wfile.write.assert_not_called()
+
+    def test_disconnect_during_headers_or_body_never_replays_an_action(self):
+        for responses in ([ConnectionResetError()], [None, BrokenPipeError()]):
+            with self.subTest(chunk=len(responses)):
+                handler = self.handler(b'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
+                handler.do_GET = Mock(side_effect=lambda: handler.send(200, b'data'))
+                handler.wfile.write.side_effect = responses
+                handler.handle_one_request()
+                handler.do_GET.assert_called_once_with()
+                self.assertEqual(handler.wfile.write.call_count, len(responses))
+                self.assertTrue(handler.close_connection)
+
+    def test_backend_errors_and_other_io_errors_still_surface(self):
+        handler = self.handler(b'GET / HTTP/1.1\r\nHost: localhost\r\n\r\n')
+        handler.do_GET = Mock(side_effect=ConnectionResetError('upstream'))
+        with self.assertRaisesRegex(ConnectionResetError, 'upstream'):
+            handler.handle_one_request()
+        handler.wfile.write.side_effect = OSError('unexpected write failure')
+        with self.assertRaisesRegex(OSError, 'unexpected write failure'):
+            handler.send(200, b'data')
 
 
 class DesktopHTTPTests(unittest.TestCase):
@@ -40,6 +83,21 @@ class DesktopHTTPTests(unittest.TestCase):
             self.assertEqual(response.headers['Referrer-Policy'], 'no-referrer')
             self.assertEqual(response.headers['X-Content-Type-Options'], 'nosniff')
             return content, response.headers
+
+    def test_partial_transfer_cannot_dispatch_even_if_the_prefix_is_valid_json(self):
+        # Close only the sending half so the response remains observable.
+        with closing(HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)) as conn:
+            with patch.object(self.server.actions, 'dispatch') as dispatch:
+                conn.request('POST', '/api/start', b'{}', {
+                    'Content-Type': 'application/json', 'Content-Length': '12',
+                    'X-Archive-Token': self.server.auth,
+                })
+                conn.sock.shutdown(socket.SHUT_WR)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 400)
+                self.assertIn('未接收完整', json.loads(response.read())['error'])
+                dispatch.assert_not_called()
+        self.request('/api/state')
 
     def test_private_files_require_an_exact_session_cookie_and_stay_in_scope(self):
         page, headers = self.request('/', token=False)

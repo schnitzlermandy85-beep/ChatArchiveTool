@@ -65,6 +65,7 @@ python scripts/check.py
 | 日期、来源与目录 | `python -m unittest discover -s tests -p test_export_plan.py` | 合法上下界、反向日期、平台与目标目录 |
 | 目录更换、旧文件或进度丢失 | `python -m unittest discover -s tests -p test_archive_delivery.py` | 同时检查 `test_source_review.py`、`test_voice_progress.py` 和 `test_session_lifetime.py` |
 | 新增 API、分析规则或状态 | `python scripts/check.py` | HTTP、控制器、报告与 Node 交互 |
+| 窗口中途关闭、按钮请求中断 | `python -m unittest discover -s tests -p test_web_http.py` | JSON 接收不全时禁止分派。发送响应时断开不重试操作，保留业务层异常处理 |
 | 首页、选会话、报告或历史 | `python scripts/check.py --browser` | 基础三组加 Chromium 六组，已有基础结果时可用 `--only-browser` |
 | Mac 辅助功能解析 | `python scripts/build_mac_sessions.py` | 编译 Swift 并验证合成树，不读取真实聊天 |
 | 追加和撤销 | `python -m unittest discover -s tests -p test_session_extend.py` | 同时检查 `test_mac_overlap.py`、`test_session_lifetime.py`、`test_multiscreen_report.py` 与浏览器的 `screen_checks.cjs` |

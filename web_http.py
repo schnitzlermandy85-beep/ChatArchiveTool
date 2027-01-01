@@ -29,6 +29,7 @@ ARCHIVE_CSP = (
     "script-src 'self' 'unsafe-inline'; media-src 'self'; frame-ancestors 'none'"
 )
 HTML = 'text/html; charset=utf-8'
+_DISCONNECTED = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -59,6 +60,22 @@ class LocalHTTPServer(ThreadingHTTPServer):
 
 
 class DesktopHandler(BaseHTTPRequestHandler):
+    def handle_one_request(self):
+        # A browser may discard a speculative connection without sending a
+        # request. Do not hide a connection error raised by application code.
+        self._reading_headers = True
+        try:
+            super().handle_one_request()
+        except _DISCONNECTED:
+            if not self._reading_headers:
+                raise
+            self.close_connection = True
+
+    def parse_request(self):
+        parsed = super().parse_request()
+        self._reading_headers = False
+        return parsed
+
     def log_message(self, *args):
         # URLs can include private archive names.
         pass
@@ -79,8 +96,13 @@ class DesktopHandler(BaseHTTPRequestHandler):
             self.send_header(
                 'Set-Cookie', f'archive_session={self.server.auth}; HttpOnly; SameSite=Strict; Path=/'
             )
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except _DISCONNECTED:
+            # Closing a view while a report is loading is normal. Never
+            # attempt a second response or repeat a completed operation.
+            self.close_connection = True
 
     def allowed_host(self):
         port = self.server.server_port
@@ -185,7 +207,10 @@ class DesktopHandler(BaseHTTPRequestHandler):
     def read_json(self, path, length, media_type):
         if not 0 < length <= JSON_LIMITS.get(path, JSON_LIMIT) or media_type != 'application/json':
             raise ValueError('请求格式不正确')
-        payload = json.loads(self.rfile.read(length))
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise ValueError('请求未接收完整，操作未执行。')
+        payload = json.loads(data)
         if not isinstance(payload, dict):
             raise ValueError('请求格式不正确')
         return payload
