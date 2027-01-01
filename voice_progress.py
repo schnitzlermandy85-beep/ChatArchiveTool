@@ -12,6 +12,8 @@ import shutil
 import tempfile
 import threading
 
+from archive_delivery import archive_family
+
 
 _CACHE = 'transcription-cache.json'
 _FORMAT = 'chatarchive/voice-progress-1'
@@ -99,9 +101,7 @@ class VoiceProgress:
         self._paused = {}
         self._records = {}
         candidates = [target]
-        if previous and previous.parent == target.parent and re.fullmatch(
-            re.escape(target.name) + '-[0-9a-f]{10}', previous.name
-        ):
+        if previous and previous != target and archive_family(previous) == target:
             candidates.append(previous)
         for folder in candidates:
             entries, _ = _read(folder / _CACHE)

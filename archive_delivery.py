@@ -16,6 +16,14 @@ from core import Cancelled
 # resources, source copies, transcription caches or user files stay separate.
 _TEXT_FILES = {'index.html', 'manifest.json', 'analysis.txt', 'media-manifest.json', 'messages.jsonl'}
 _CHUNK = re.compile(r'messages-\d{5,}\.js')
+_SUFFIX_BYTES = 5
+_ARCHIVE_NAME = re.compile(r'(chat-[0-9a-f]{12})(?:-[0-9a-f]{%d})?' % (2 * _SUFFIX_BYTES))
+
+
+def archive_family(folder: Path) -> Path | None:
+    """Return the common base of a published archive and its non-overwriting variants."""
+    match = _ARCHIVE_NAME.fullmatch(folder.name)
+    return folder.with_name(match[1]) if match else None
 
 
 def _linked(path: Path) -> bool:
@@ -107,6 +115,6 @@ def publish_archive(
         # Preserve historical names for the first successful export. Do not
         # remove old chunks, attachments or reports, including partial exports.
         while os.path.lexists(target):
-            target = preferred.with_name(f'{preferred.name}-{secrets.token_hex(5)}')
+            target = preferred.with_name(f'{preferred.name}-{secrets.token_hex(_SUFFIX_BYTES)}')
         staged.rename(target)
         return target, summary

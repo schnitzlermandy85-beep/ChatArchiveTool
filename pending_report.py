@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import threading
 
 from analysis_input import MAX_ARCHIVE_BYTES, MAX_MANIFEST_BYTES, group_signal
+from archive_delivery import archive_family
 from file_intake import _source_path
 from relationship import IdentityRequired, TZ, prepare_analysis
 from relationship_roles import RELATIONSHIPS, selected_self_role
@@ -19,6 +21,7 @@ from report_history import _atomic_write
 
 _LOCK = threading.RLock()
 _FIELDS = {"folder", "relationship", "selfRole", "messageCount", "savedAt", "fingerprint"}
+_CURRENT_FIELDS = _FIELDS | {"revision"}
 _SUMMARY = ("format", "platform", "messageCount", "media", "voiceTranscription", "warnings",
             "historyCompleteness", "mediaProvided", "analysisEligible")
 _INVALID = "待办记录已过期或不可用，请重新选择已保存的档案。"
@@ -46,7 +49,7 @@ def _valid_count(count):
 
 def _archive(folder):
     """Verify the fixed files created by save_archive, never manifest-supplied paths."""
-    if (not re.fullmatch(r"chat-[0-9a-f]{12}", folder.name) or not folder.is_absolute()
+    if (archive_family(folder) is None or not folder.is_absolute()
             or _source_path(folder) != folder or not folder.is_dir()):
         raise ValueError
     stamp = _stamp(folder)
@@ -97,7 +100,9 @@ class PendingReport:
                 return None
             item = json.loads(path.read_bytes())
             identifier = item.pop("id")
-            if (set(item) != _FIELDS or _identifier(item) != identifier
+            # Accept older bookmarks without a revision, but reject unknown fields.
+            if (set(item) not in (_FIELDS, _CURRENT_FIELDS) or _identifier(item) != identifier
+                    or ("revision" in item and not re.fullmatch(r"[0-9a-f]{24}", item["revision"]))
                     or not _valid_count(item["messageCount"]) or not isinstance(item["folder"], str)
                     or not re.fullmatch(r"[0-9a-f]{64}", item["fingerprint"])
                     or dt.datetime.fromisoformat(item["savedAt"]).isoformat() != item["savedAt"]):
@@ -127,7 +132,10 @@ class PendingReport:
             flow.check_archive()
             summary, fingerprint, _ = _archive(Path(target))
             flow.check_archive()
+            # Two saves can share a clock tick on Windows. Every replacement
+            # must invalidate older restore/clear buttons, even after a restart.
             item = {"folder": str(target), "relationship": flow.relationship, "selfRole": flow.self_role,
+                    "revision": secrets.token_hex(12),
                     "messageCount": summary["messageCount"], "fingerprint": fingerprint,
                     "savedAt": dt.datetime.now(TZ).isoformat()}
             public = _public(item)

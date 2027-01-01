@@ -1,4 +1,5 @@
 """Verify opt-in bookmarks using actual local QQ archives and identity pauses."""
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import Mock, patch
 from test_core import test_directory
 from test_qq_messages import records
 from core import bundle
-from pending_report import PendingReport
+from pending_report import PendingReport, _identifier
 from report_flow import ExportReport
 
 
@@ -45,7 +46,8 @@ class PendingReportTests(unittest.TestCase):
         bookmark, = self.data.iterdir()
         stored = json.loads(bookmark.read_bytes())
         self.assertEqual(set(stored), {"id", "folder", "relationship", "selfRole", "savedAt",
-                                       "fingerprint", "messageCount"})
+                                       "fingerprint", "messageCount", "revision"})
+        self.assertRegex(stored["revision"], r"^[0-9a-f]{24}$")
         self.assertNotIn(self.root.name, str(info))
         for phrase in ("示例甲", "示例乙", "你好", "谢谢你", "private-key", "private-approval", self.flow.id):
             self.assertNotIn(phrase, str(stored))
@@ -82,8 +84,12 @@ class PendingReportTests(unittest.TestCase):
         self.assertFalse(self.data.exists())
 
     def test_replacement_refuses_stale_actions_and_caller_paths(self):
-        old = self.pending.save(self.flow, self.target)
-        new = self.pending.save(self.flow, self.target)
+        instant = dt.datetime.now(dt.timezone.utc)
+        with patch("pending_report.dt.datetime", wraps=dt.datetime) as clock:
+            clock.now.return_value = instant
+            old = self.pending.save(self.flow, self.target)
+            new = PendingReport(self.data).save(self.flow, self.target)
+        self.assertEqual(old["savedAt"], new["savedAt"])
         self.assertNotEqual(old["id"], new["id"])
         for invalid in (old["id"], self.flow.id, str(self.target), {"path": str(self.target)}, None):
             with self.assertRaises(ValueError):
@@ -94,6 +100,38 @@ class PendingReportTests(unittest.TestCase):
         self.pending.clear()
         self.pending.clear()
         self.assertIsNone(self.pending.info())
+
+    def test_legacy_bookmarks_restore_and_are_upgraded_by_the_next_save(self):
+        self.pending.save(self.flow, self.target)
+        bookmark, = self.data.iterdir()
+        stored = json.loads(bookmark.read_bytes())
+        stored.pop("revision")
+        stored.pop("id")
+        legacy = _identifier(stored)
+        bookmark.write_text(json.dumps({**stored, "id": legacy}), encoding="utf-8")
+        self.assertEqual(self.pending.info()["id"], legacy)
+        _, target, _ = self.pending.restore(legacy)
+        self.assertEqual(target, self.target)
+        newer = self.pending.save(self.flow, self.target)
+        self.assertNotEqual(newer["id"], legacy)
+        with self.assertRaises(ValueError):
+            self.pending.clear(legacy)
+
+    def test_a_reexported_archive_resumes_the_right_copy(self):
+        from archive_delivery import publish_archive
+
+        target, summary = publish_archive(
+            self.target, lambda staged: bundle(self.source, None, staged, log=lambda _: None),
+            stop=threading.Event(),
+        )
+        self.assertNotEqual(target, self.target)
+        flow = ExportReport("colleague", "export", "report", include_groups=True)
+        flow.run(self.controller, target, summary)
+        info = self.pending.save(flow, target)
+        restored, actual, _ = PendingReport(self.data).restore(info["id"])
+        self.assertEqual(actual, target)
+        self.assertEqual(restored.phase, "identity")
+        self.assertTrue((self.target / "messages.jsonl").is_file())
 
     def test_same_size_same_time_edits_do_not_pass_restore(self):
         info = self.pending.save(self.flow, self.target)
