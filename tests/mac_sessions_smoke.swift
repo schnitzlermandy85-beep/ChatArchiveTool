@@ -60,6 +60,86 @@ private func expect(_ code: SessionFailure, _ operation: () throws -> Void) thro
 
 @main
 private enum Tests {
+    static func filteredSelectionAndNames() throws {
+        let name = Node("AXStaticText", "session_name", "目标")
+        let target = Node("AXRow", "", "", [name, Node("AXStaticText", "message_text", "私密预览")])
+        target.title = "禁止作为会话名的预览\n目标"
+        let duplicate = Node("AXStaticText", "session_item_同名")
+        let truncated = Node("AXStaticText", "session_item_其他人…")
+        let conflicted = Node("AXRow", "session_item_甲", "", [Node("AXStaticText", "session_name", "乙")])
+        let ambiguous = Node("AXRow", "", "", [Node("AXStaticText", "chat_name", "丙"),
+                                              Node("AXStaticText", "会话名称", "丁")])
+        ambiguous.title = "也不能用标题代替"
+        let list = Node("AXList", "session_list", "", [
+            target, duplicate, Node("AXStaticText", "session_item_同名"), truncated, conflicted, ambiguous
+        ])
+        let row = message("甲", "2026-06-09 09:00", "已核对正文")
+        let window = Node("AXWindow", "", "", [
+            list, Node("AXStaticText", "chat_title", "目标"), Node("AXTable", "chat_message_list", "", [row])
+        ])
+        func snapshot() throws -> SessionWindow { try SessionWindow(context: "synthetic", window: window) }
+        let initial = try snapshot()
+        precondition(initial.entries.map(\.name) == ["目标"])
+        precondition(initial.omittedNames == 5)
+        let id = initial.entries[0].id
+        for rejected in [duplicate, truncated, conflicted, ambiguous] {
+            rejected.selected = true
+            try expect(.unverified) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+            precondition(row.reads.isEmpty)
+            rejected.selected = false
+        }
+        let stable = try SessionWindow.read(id, snapshot: snapshot, pause: {})
+        precondition(stable["name"] as? String == "目标" && row.reads == [false, false])
+        name.value = "新目标"
+        try expect(.stale) { _ = try SessionWindow.read(id, snapshot: snapshot, pause: {}) }
+
+        // A selected wrapper containing the actual session item is not a
+        // second, conflicting conversation.
+        let wrapped = Node("AXStaticText", "session_item_目标")
+        let wrapper = Node("AXRow", "", "", [wrapped])
+        wrapper.selected = true
+        list.nodes = [wrapper]
+        let wrappedID = try snapshot().entries[0].id
+        let result = try SessionWindow.read(wrappedID, snapshot: snapshot, pause: {})
+        precondition(result["name"] as? String == "目标" && wrapped.selections == 0)
+    }
+
+    static func labelledPreviewsAndSeparators() throws {
+        let target = Node("AXStaticText", "session_item_已打开")
+        let pane = Node("AXTable", "chat_message_list")
+        let window = Node("AXWindow", "", "", [
+            Node("AXList", "session_list", "", [target]), Node("AXStaticText", "chat_title", "已打开"), pane
+        ])
+        func snapshot() throws -> SessionWindow { try SessionWindow(context: "synthetic", window: window) }
+        let id = try snapshot().entries[0].id
+        let previews = ["引用", "forward_preview", "轉發預覽"].enumerated().map { index, label in
+            let wrapper = Node("AXGroup", index == 2 ? "generated_17" : "", "",
+                               [message("外部发言人", "2024-02-29 12:00", "被引内容")])
+            wrapper.label = label
+            return wrapper
+        }
+        let actual = message("甲", "10:01", "自己的发言")
+        actual.nodes += previews
+        let nextDay = Node("AXStaticText", "generated_42", "2026-02-01")
+        nextDay.label = "日期分隔"
+        let conflict = Node("AXStaticText", "message_text", "2026-02-02")
+        conflict.label = "日期分隔"
+        let missingYear = Node("AXStaticText", "generated_43", "2月3日")
+        missingYear.label = "時間分隔"
+        pane.nodes = [Node("AXStaticText", "date_separator", "2026-01-31"), actual] + previews + [
+            nextDay, message("乙", "10:02", "跨日"),
+            conflict, message("甲", "10:03", "不能从正文确定日期"),
+            nextDay, missingYear, message("乙", "10:04", "不能沿用已失效日期")
+        ]
+        let result = try SessionWindow.read(id, snapshot: snapshot, pause: {})
+        let rows = result["messages"] as! [[String: Any]]
+        precondition(previews.allSatisfy { $0.reads.isEmpty })
+        precondition(rows.map { $0["text"] as! String } == ["自己的发言", "跨日"])
+        precondition((rows[0]["time"] as? String)?.hasPrefix("2026-01-31T10:01") == true)
+        precondition((rows[1]["time"] as? String)?.hasPrefix("2026-02-01T10:02") == true)
+        precondition(result["skipped"] as? Int == 6)
+    }
+
     // Same two speakers and timestamps on both sides of a transition. Only
     // fresh, stable readable content can distinguish the two conversations.
     static func delayedPane() throws {
@@ -169,7 +249,30 @@ private enum Tests {
         target.onSelect = nil
     }
 
+    static func visibleCollections() {
+        var requests = [String]()
+        var attributes: [String: NSArray] = [
+            "AXVisibleRows": [], "AXVisibleChildren": ["visible"], "AXChildren": ["offscreen"],
+        ]
+        func read(_ name: String) -> NSArray? {
+            requests.append(name)
+            return attributes[name]
+        }
+        let children = childCollection(visibleOnly: true, read: read)
+        precondition(children?.rows.firstObject as? String == "visible" && children?.clip == false)
+        precondition(requests == ["AXVisibleRows", "AXVisibleChildren"])
+        attributes.removeValue(forKey: "AXVisibleChildren")
+        precondition(childCollection(visibleOnly: true, read: read)?.rows.count == 0)
+        precondition(!requests.contains("AXChildren"))
+        attributes.removeValue(forKey: "AXVisibleRows")
+        precondition(childCollection(visibleOnly: true, read: read)?.clip == true)
+        precondition(childCollection(visibleOnly: false, read: read)?.clip == false)
+    }
+
     static func main() throws {
+        visibleCollections()
+        try filteredSelectionAndNames()
+        try labelledPreviewsAndSeparators()
         try delayedPane()
         let target = Node("AXStaticText", "session_item_测试对话")
         target.title = "测试对话\n最后一条预览"

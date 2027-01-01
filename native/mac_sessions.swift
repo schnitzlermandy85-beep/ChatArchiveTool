@@ -57,27 +57,23 @@ private final class AccessibleElement: ChatElement {
     }
 
     func children(visibleOnly: Bool) throws -> [ChatElement] {
-        let sources = visibleOnly ? ["AXVisibleRows", "AXVisibleChildren", "AXChildren"] : ["AXChildren"]
-        for source in sources {
-            guard let raw = attribute(source) as? NSArray else { continue }
-            guard raw.count <= 800 else { throw SessionFailure.unavailable }
-            let checkFrame = visibleOnly && source == "AXChildren"
-            let clip = checkFrame ? frame : nil
-            if checkFrame && clip == nil { return [] }
-            var result = [ChatElement]()
-            for object in raw {
-                guard CFGetTypeID(object as CFTypeRef) == AXUIElementGetTypeID() else { continue }
-                let child = AccessibleElement(object as! AXUIElement)
-                if let clip = clip {
-                    // Some clients publish only AXChildren, including rows
-                    // outside the viewport. Do not extract text from those.
-                    guard let rect = child.frame, clip.intersects(rect) else { continue }
-                }
-                result.append(child)
+        guard let collection = childCollection(visibleOnly: visibleOnly, read: { attribute($0) as? NSArray })
+            else { return [] }
+        guard collection.rows.count <= 800 else { throw SessionFailure.unavailable }
+        let clip = collection.clip ? frame : nil
+        if collection.clip && clip == nil { return [] }
+        var result = [ChatElement]()
+        for object in collection.rows {
+            guard CFGetTypeID(object as CFTypeRef) == AXUIElementGetTypeID() else { continue }
+            let child = AccessibleElement(object as! AXUIElement)
+            if let clip = clip {
+                // Some clients publish only AXChildren, including rows
+                // outside the viewport. Do not extract text from those.
+                guard let rect = child.frame, clip.intersects(rect) else { continue }
             }
-            return result
+            result.append(child)
         }
-        return []
+        return result
     }
 
     func select(name: String, in container: ChatElement?) -> Bool {

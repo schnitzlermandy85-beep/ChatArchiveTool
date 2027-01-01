@@ -19,6 +19,18 @@ enum SessionFailure: String, Error {
     }
 }
 
+// Some list containers expose an empty row array but populate visible children.
+// Only use unfiltered children when neither visibility attribute was provided.
+func childCollection(visibleOnly: Bool, read: (String) -> NSArray?) -> (rows: NSArray, clip: Bool)? {
+    if visibleOnly {
+        let rows = read("AXVisibleRows")
+        if let rows = rows, rows.count > 0 { return (rows, false) }
+        if let children = read("AXVisibleChildren") { return (children, false) }
+        if let empty = rows { return (empty, false) }
+    }
+    return read("AXChildren").map { ($0, visibleOnly) }
+}
+
 // List access uses only visible rows. The adapter never traverses a message
 // pane while finding session names, and never selects a child button.
 protocol ChatElement: AnyObject {
@@ -56,23 +68,34 @@ extension ChatElement {
         if !identifier.isEmpty { return key }
         return label.key
     }
+    func hasTag(_ tags: Set<String>) -> Bool {
+        tags.contains(key) || tags.contains(label.key)
+    }
     var isGroup: Bool? {
         if ["groupchat", "groupchatrow", "群聊", "群組聊天"].contains(label.key) { return true }
         if ["privatechat", "directmessage", "私聊", "单聊"].contains(label.key) { return false }
         return nil
     }
 
+    // nil denotes a wrapper to descend into. Empty/unsafe names denote a
+    // recognized conversation row that must be omitted but checked for selection.
     func sessionName() throws -> String? {
-        if identifier.hasPrefix("session_item_") {
-            return String(identifier.dropFirst("session_item_".count)).trimmed
-        }
-        guard ["AXRow", "AXListItem"].contains(role) else { return nil }
-        let first = title.components(separatedBy: .newlines).first?.trimmed ?? ""
-        if first.safeLabel { return first }
+        let direct = identifier.hasPrefix("session_item_")
+            ? String(identifier.dropFirst("session_item_".count)).trimmed : nil
+        guard ["AXRow", "AXListItem"].contains(role) else { return direct }
+        // An AXTitle can start with a preview. An explicit name wins over
+        // that fallback, but conflicting explicit names are never resolved.
         let labels = try children(visibleOnly: false).filter {
-            $0.role == "AXStaticText" && ["sessionname", "chatname", "conversationname", "会话名称"].contains($0.metadata)
+            $0.role == "AXStaticText" && ["sessionname", "chatname", "conversationname", "会话名称", "會話名稱"].contains($0.metadata)
         }
-        return labels.count == 1 ? labels[0].text : nil
+        if !labels.isEmpty {
+            guard labels.count == 1 else { return "" }
+            let name = labels[0].text
+            return direct == nil || direct == name ? name : ""
+        }
+        if let direct = direct { return direct }
+        let first = title.components(separatedBy: .newlines).first?.trimmed ?? ""
+        return first.isEmpty ? nil : first
     }
 }
 
@@ -94,6 +117,7 @@ struct SessionWindow {
     let context: String
     private(set) var entries = [SessionEntry]()
     private(set) var omittedNames = 0
+    private var sessionRows = [ChatElement]()
     private var titles = [ChatElement]()
     private var panes = [ChatElement]()
     private var budget = 1500
@@ -116,9 +140,9 @@ struct SessionWindow {
         let key = id.key
         guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXPane", "AXWebArea", "AXLayoutArea",
                "AXBrowser", "AXColumn"].contains(role) || node.isContainer || node.isRow else { return }
-        if node.isRow && id.hasPrefix("session_item_"), let name = try node.sessionName() {
-            // WeChat may include message previews in AXTitle. The identifier
-            // explicitly labels the session, so the previews are never needed.
+        let explicitItem = node.isRow && id.hasPrefix("session_item_")
+        if explicitItem || (sessionList != nil && ["AXRow", "AXListItem"].contains(role)),
+           let name = try node.sessionName() {
             add(node, name: name, list: sessionList)
             return
         }
@@ -138,10 +162,6 @@ struct SessionWindow {
             ["chatlist", "sessionlist", "conversationlist", "chats", "recentchats",
              "会话列表", "聊天列表", "最近会话", "最近聊天", "聊天"].contains($0)
         })
-        if !isSessionList, let list = sessionList, let name = try node.sessionName() {
-            add(node, name: name, list: list)
-            return
-        }
         if role == "AXStaticText" { return }
         for child in try node.children(visibleOnly: node.isContainer || isSessionList) {
             try walk(child, sessionList: isSessionList ? node : sessionList, depth: depth + 1)
@@ -149,6 +169,8 @@ struct SessionWindow {
     }
 
     private mutating func add(_ node: ChatElement, name: String, list: ChatElement?) {
+        // A filtered row can still be the selected conversation.
+        sessionRows.append(node)
         let name = name.trimmed
         guard name.safeLabel, !name.hasSuffix("…"), !name.hasSuffix("...") else {
             omittedNames += 1
@@ -179,7 +201,7 @@ struct SessionWindow {
         }
         // Some clients expose only the title, not AXSelected. A different
         // explicitly selected entry always contradicts that title.
-        guard name == entry.name, !entries.contains(where: { $0.id != entry.id && $0.row.selected == true })
+        guard name == entry.name, !sessionRows.contains(where: { $0 !== entry.row && $0.selected == true })
         else { return nil }
         return VerifiedPane(element: panes[0], selected: selected)
     }
@@ -318,18 +340,29 @@ private struct VisibleTranscript {
         return (instant, a[5].isEmpty ? "minute" : "second")
     }
 
+    private static let previews: Set<String> = [
+        "quote", "quotemessage", "quotedmessage", "quotetext", "replypreview", "forwardpreview", "forwardedmessage",
+        "引用", "引用消息", "引用訊息", "引用预览", "引用預覽", "转发", "轉發", "转发预览", "轉發預覽", "转发消息", "轉發訊息"
+    ]
+    private static let separators: Set<String> = [
+        "date", "dateseparator", "messagedate", "timeseparator", "日期", "日期分隔", "时间分隔", "時間分隔"
+    ]
+
+    private static func field(_ key: String) -> String? {
+        switch key {
+        case "sendername", "sender", "messagesender", "nickname", "发言人", "发送者", "昵称", "發言人", "發送者", "暱稱": return "sender"
+        case "messagetime", "time", "timestamp", "时间", "发送时间", "時間", "發送時間": return "time"
+        case "messagetext", "messagecontent", "chatbubbleitemview", "content", "text", "正文", "消息内容", "消息內容", "訊息內容": return "text"
+        default: return nil
+        }
+    }
+
     private mutating func fields(_ node: ChatElement, into result: inout [String: [String]], depth: Int) throws {
         remainingNodes -= 1
         guard remainingNodes >= 0 else { throw SessionFailure.unavailable }
         guard depth <= 5, node.isRow || node.role == "AXDateTimeArea" else { return }
-        if ["quotemessage", "quotetext", "replypreview", "forwardpreview", "引用"].contains(node.key) { return }
-        let key = node.metadata
-        let field: String
-        switch key {
-        case "sendername", "sender", "messagesender", "nickname", "发言人", "发送者", "昵称", "發言人", "發送者", "暱稱": field = "sender"
-        case "messagetime", "time", "timestamp", "时间", "发送时间", "時間", "發送時間": field = "time"
-        case "messagetext", "messagecontent", "chatbubbleitemview", "content", "text", "正文", "消息内容", "消息內容", "訊息內容": field = "text"
-        default:
+        if node.hasTag(Self.previews) { return }
+        guard let field = Self.field(node.metadata) else {
             if node.role != "AXStaticText" {
                 for child in try node.children(visibleOnly: false) { try fields(child, into: &result, depth: depth + 1) }
             }
@@ -340,9 +373,16 @@ private struct VisibleTranscript {
     }
 
     mutating func consume(_ row: ChatElement) throws {
-        if ["date", "dateseparator", "messagedate", "timeseparator", "日期", "日期分隔", "时间分隔", "時間分隔"].contains(row.metadata) {
-            day = date(row.text)
-            if day == nil, let (instant, _) = timestamp(row.text) {
+        if row.hasTag(Self.separators) {
+            // A recycled identifier may mask a date label. Never parse a
+            // conflicting message field or embedded preview as a separator.
+            day = nil
+            guard !row.hasTag(Self.previews), Self.field(row.key) == nil, Self.field(row.label.key) == nil,
+                  !row.hasTag(["outgoingmessage", "incomingmessage"])
+            else { skipped += 1; return }
+            let stamp = row.text
+            day = date(stamp)
+            if day == nil, let (instant, _) = timestamp(stamp) {
                 day = calendar.dateComponents([.year, .month, .day], from: instant)
             }
             return
