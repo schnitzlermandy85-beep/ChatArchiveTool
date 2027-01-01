@@ -279,8 +279,8 @@ def _inspect(path, before, files, covered, intake, stop):
             count = sum(1 for _ in HEADER.finditer(text))
         else:
             count = sum(1 for line in text.splitlines() if line.strip())
-    # An adjacent manifest can change how a loose messages.jsonl is read.
-    # A new messages.jsonl can also override a QCE folder's chunk manifest.
+    # Record the directory identity alongside its current dependencies.
+    # _same_source also checks for additions, independently of the timestamp.
     if target == path.parent or path.name.lower() == 'messages.jsonl':
         watched.append(path.parent)
     stamps = {}
@@ -300,6 +300,33 @@ def _inspect(path, before, files, covered, intake, stop):
     if row['kind'] == '群聊':
         source['groupChat'] = True
     return row, source, stamps
+
+
+def _same_source(source, stamps):
+    """Also check absent inputs which would change what the importer reads."""
+    if any(_stamp(_local(path)) != stamp for path, stamp in stamps.items()):
+        return False
+    target = Path(source['path'])
+    if target.is_dir():
+        # Directory timestamps can be stale on Windows. These names decide
+        # which importer wins and a new messages.jsonl can shadow QCE chunks.
+        candidates = (target / name for name in ('manifest.json', 'messages.jsonl', 'chat_full_parsed.json'))
+        if source['kind'] == 'wechat-native':
+            # Refuse new or incomplete batches even if all original files and
+            # folders still exist. Reuse the bounded, link-safe scan.
+            _batches(target, stamps, stop=None)
+    elif target.name.lower() == 'messages.jsonl':
+        candidates = (target.parent / 'manifest.json',)
+    else:
+        return True
+    for path in candidates:
+        if path not in stamps:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            return False
+    return True
 
 
 class LocalSessions:
@@ -402,7 +429,7 @@ class LocalSessions:
             if entry:
                 source, stamps = entry
                 try:
-                    if all(_stamp(_local(path)) == stamp for path, stamp in stamps.items()):
+                    if _same_source(source, stamps):
                         return dict(source)
                 except (OSError, ValueError, RuntimeError):
                     pass

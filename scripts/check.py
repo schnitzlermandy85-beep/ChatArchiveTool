@@ -185,6 +185,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Redirected Windows consoles may use a legacy code page. A Chinese
+    # summary must not mask the original failure or turn a pass into an error.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         sys.exit(main())
     except KeyboardInterrupt:

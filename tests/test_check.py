@@ -12,6 +12,14 @@ from scripts import check
 
 
 class CheckTests(unittest.TestCase):
+    def test_redirected_output_does_not_depend_on_the_windows_code_page(self):
+        result = subprocess.run(
+            [sys.executable, str(check.ROOT / "scripts/check.py"), "--help"],
+            env={**os.environ, "PYTHONIOENCODING": "ascii"},
+            capture_output=True, check=True, encoding="utf-8", timeout=20,
+        )
+        self.assertIn("附加 Chromium 回归", result.stdout)
+
     def plan(self, *args):
         steps = []
         url = "http://127.0.0.1:43210/"

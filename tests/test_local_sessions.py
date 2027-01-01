@@ -11,6 +11,7 @@ import zipfile
 
 from analysis_input import iter_analysis_input
 from core import bundle, Cancelled
+import local_sessions
 from local_sessions import LocalSessions
 from wechat_adapter import bundle_wechat
 from wechat_native import preview_participants
@@ -257,6 +258,40 @@ class LocalSessionsTests(unittest.TestCase):
         self.assertEqual(Path(selected['path']), manifest)
         self.assertTrue(selected['groupChat'])
         self.assertEqual(str(next(iter_analysis_input(selected['path'])[1])['id']), '1')
+
+    def test_new_dependencies_are_rechecked_even_with_unchanged_directory_timestamps(self):
+        # File systems can report the previous mtime even after a sibling
+        # appears. Simulate this on every OS without waiting for a clock tick.
+        self.write('single/messages.jsonl', ROW)
+        self.write('qce/manifest.json', CHUNK)
+        self.write('qce/pages/1.jsonl', QQ)
+        self.write('wx/batches/0001/聊天记录.txt', TXT)
+        self.write('archive/manifest.json', ARCHIVE)
+        self.write('archive/messages.jsonl', ROW)
+        self.write('untouched/another.json', QQ_CHAT)
+        original = local_sessions._stamp
+        cache = {}
+
+        def stable_directory(path):
+            if path.is_dir():
+                return cache.setdefault(path, original(path))
+            return original(path)
+
+        with patch.object(local_sessions, '_stamp', stable_directory):
+            rows = self.scan()
+            self.assertEqual(len(rows), 5)
+            sources = {r['name']: self.picker.resolve(r['id']) for r in rows}
+            self.write('single/manifest.json', ARCHIVE)
+            self.write('qce/messages.jsonl', dict(QQ, id=42))
+            self.write('wx/batches/0002/聊天记录.txt', TXT)
+            self.write('archive/chat_full_parsed.json', WX)
+            for row in rows:
+                with self.subTest(name=row['name']):
+                    if row['name'] == '同事':
+                        self.assertEqual(self.picker.resolve(row['id']), sources['同事'])
+                    else:
+                        with self.assertRaisesRegex(ValueError, '重新扫描'):
+                            self.picker.resolve(row['id'])
 
     @unittest.skipIf(os.name == 'nt', 'symlinks may require developer mode')
     def test_no_symlink_to_another_folder_or_chunk_on_resolve(self):
