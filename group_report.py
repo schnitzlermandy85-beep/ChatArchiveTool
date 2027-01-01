@@ -7,7 +7,8 @@ import json
 import math
 from pathlib import Path
 
-from analysis_input import MAX_LINE_CHARS, MAX_MANIFEST_BYTES, group_signal, reply_target, sender_key
+from analysis_input import (MAX_LINE_CHARS, MAX_MANIFEST_BYTES, group_signal, reply_target, sender_key,
+                            visible_capture_counts, visible_capture_note)
 from core import Cancelled
 from relationship import TZ, _parse_time
 from report_figures import circadian_chart
@@ -294,9 +295,7 @@ def _report(stats, scope, generated, metadata):
                "platform": platform if platform in ("QQ", "WeChat") else "unknown"}
     if scope == _VISIBLE:
         quality["timestampPrecision"] = "second" if metadata.get("timestampPrecision") == "second" else "minute"
-        skipped = metadata.get("skippedRows")
-        if type(skipped) is int and 0 <= skipped < 2**63:
-            quality["skippedRows"] = skipped
+        quality.update(visible_capture_counts(metadata))
     stats["replyStatus"] = _reply_status(stats)
     return {"schemaVersion": 1, "relationship": "group", "relationshipLabel": "群聊", "mode": "local",
             "generatedAt": generated, "stats": stats, "quality": quality,
@@ -428,9 +427,7 @@ def _coverage(quality):
     if history == _VISIBLE:
         precision = "秒" if quality["timestampPrecision"] == "second" else "分钟"
         note = f'仅统计 Mac 上所选{platform}会话的可见消息，时间精确到{precision}，不能代表完整群聊。'
-        if quality.get("skippedRows"):
-            note += f'另有 {quality["skippedRows"]:,} 行无法核对，已跳过。'
-        return note
+        return note + visible_capture_note(quality, group=True)
     if history == "selected_messages_only":
         return "只统计用户勾选的微信消息片段，可能缺少上下文。"
     if history == "screenshots_only":

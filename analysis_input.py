@@ -187,6 +187,40 @@ def sender_key(sender):
     return None
 
 
+def visible_capture_counts(metadata: dict) -> dict:
+    """Allow only typed counters from an explicitly visible selection."""
+    if metadata.get("historyCompleteness") != "visible_messages_only":
+        return {}
+    counts = {}
+    if "visibleScreenCount" in metadata or "overlapRows" in metadata:
+        screens, overlap = metadata.get("visibleScreenCount"), metadata.get("overlapRows")
+        # Each join needs at least two matching rows. An invalid pair also
+        # leaves the unit of skippedRows ambiguous (rows or observations).
+        if not (type(screens) is int and 2 <= screens <= 20
+                and type(overlap) is int and 2 * (screens - 1) <= overlap <= 80_000):
+            return {}
+        counts.update(visibleScreenCount=screens, overlapRows=overlap)
+    skipped = metadata.get("skippedRows")
+    if type(skipped) is int and 0 <= skipped < 2**63:
+        counts["skippedRows"] = skipped
+    return counts
+
+
+def visible_capture_note(quality: dict, *, group=False) -> str:
+    counts = visible_capture_counts(quality)
+    skipped = counts.get("skippedRows")
+    if screens := counts.get("visibleScreenCount"):
+        note = f"手动选取 {screens} 屏，已去掉 {counts['overlapRows']:,} 条重叠记录。"
+        if skipped:
+            note += f"另有 {skipped:,} 次未能核对，同一行跨屏出现时可能重复计入。该次数不计入消息总数。"
+        return note
+    if not skipped:
+        return ""
+    if group:
+        return f"另有 {skipped:,} 行无法核对，已跳过。"
+    return f"采集时另有 {skipped:,} 行未能核对昵称、时间或正文，未计入档案消息量。"
+
+
 def _meta(manifest, source, source_format):
     chat = chat_metadata(manifest)
     result = {"sourceFormat": source_format,
@@ -213,9 +247,7 @@ def _meta(manifest, source, source_format):
                                       and result.get("identitySource") == "user_confirmed_display_name")
         if manifest.get("timestampPrecision") == "second":
             result["timestampPrecision"] = "second"
-        skipped = manifest.get("skippedRows")
-        if type(skipped) is int and 0 <= skipped < 2**63:
-            result["skippedRows"] = skipped
+        result.update(visible_capture_counts(manifest))
     if isinstance(manifest.get("mediaProvided"), bool):
         result["mediaProvided"] = manifest["mediaProvided"]
     return result
@@ -238,9 +270,8 @@ def archive_limitations(quality: dict) -> list[str]:
         notes.append("仅分析 Mac 客户端采集时可见且时间有效的消息选段，未覆盖完整历史。未采集媒体文件，选段之外的上下文可能缺失。")
         if quality.get("analysisEligible") is False:
             notes.append("此选段尚未确认双人私聊和显示昵称，不能生成双人报告。")
-        skipped = quality.get("skippedRows")
-        if type(skipped) is int and skipped > 0:
-            notes.append(f"采集时另有 {skipped:,} 行未能核对昵称、时间或正文，未计入档案消息量。")
+        if note := visible_capture_note(quality):
+            notes.append(note)
     elif scope == "screenshots_only":
         notes.append("仅包含所选截图。文字识别、时间和发送者标记可能有误，截图之间可能漏记或重复。")
     elif scope == "partial":

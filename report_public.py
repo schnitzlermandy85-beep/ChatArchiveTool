@@ -5,6 +5,7 @@ field to a participant, result, or sentiment bucket cannot publish it by default
 """
 from __future__ import annotations
 
+from analysis_input import visible_capture_counts
 from psychology_frameworks import get_framework_profile
 from psychology_references import get_references
 from relationship_roles import selected_self_role
@@ -69,9 +70,7 @@ def public_report(data: dict) -> dict:
     result = _project(data, _REPORT)
     quality = result.get("quality", {})
     if quality.get("historyCompleteness") == "visible_messages_only":
-        skipped = data["quality"].get("skippedRows")
-        if type(skipped) is int and 0 <= skipped < 2**63:
-            quality["skippedRows"] = skipped
+        quality.update(visible_capture_counts(data["quality"]))
         if quality.get("timestampPrecision") != "second":
             quality["timestampPrecision"] = "minute"
     # Direction labels from a saved or imported report may contain arbitrary

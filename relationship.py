@@ -15,7 +15,8 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 
-from analysis_input import archive_limitations, iter_analysis_input, limited_history, message_time, sender_key
+from analysis_input import (archive_limitations, iter_analysis_input, limited_history,
+                            message_time, sender_key, visible_capture_counts)
 from analysis_prompts import SYSTEM_PROMPT as SYSTEM_PROMPT, analysis_system as _analysis_system
 from analysis_response import cited_ids as _cited_ids, parse_completion, validate_ai as _validate_ai
 from local_analysis import date_range as _date_range, interaction_statistics as _statistics, local_analysis
@@ -105,7 +106,8 @@ def _load_archive(path, stop=None):
     quality["isGroup"] = str(chat_type).strip().lower() in ("group", "groupchat", "group_chat", "2", "群聊", "群")
     quality["historyCompleteness"] = input_metadata.get("historyCompleteness", "unknown")
     visible = quality["historyCompleteness"] == "visible_messages_only"
-    for key in ("identitySource", "timestampPrecision", "mediaProvided", "skippedRows", "analysisEligible"):
+    quality.update(visible_capture_counts(input_metadata))
+    for key in ("identitySource", "timestampPrecision", "mediaProvided", "analysisEligible"):
         if key in input_metadata:
             quality[key] = input_metadata[key]
     for line_number, raw in enumerate(input_messages, 1):
