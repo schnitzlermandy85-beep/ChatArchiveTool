@@ -1,20 +1,25 @@
 # 项目结构与扩展入口
 
-v0.5.1 沿用「打开已有档案」和「把来源保存为档案」两条路径。已有档案进入双人分析检查或群聊离线统计。新来源可从客户端、导出目录或单个文件选择，先保存再分析。各入口共用报告发布和本机历史，原始档案与报告分别保存。
+[维护指南](maintenance.md)提供按问题定位模块和验证改动的步骤。
+
+v0.6.0 沿用「打开已有档案」和「把来源保存为档案」两条路径。已有档案进入双人分析检查或群聊离线统计。新来源可从客户端、导出目录或单个文件选择，先保存再分析。各入口共用报告发布和本机历史，原始档案与报告分别保存。
 
 | 文件／目录 | 职责 |
 | --- | --- |
 | `start.cmd`、`start.command`、`app.py` | Windows／Mac 启动、环境检查、日志、打包后的辅助进程分派 |
 | `platform_support.py` | 平台能力、可写数据目录、系统文件夹打开 |
 | `ChatArchiveTool.spec`、`scripts/`、`.github/workflows/release.yml` | 原生打包、实包冒烟验证、三平台 Release 发布 |
-| `web_app.py`、`filepicker.py` | 本机 HTTP 服务、任务状态、文件选择、浏览器入口 |
+| `web_http.py`、`web_assets.py` | 本机请求校验、会话、响应和按入口页生成的静态资源清单 |
+| `web_actions.py`、`web_app.py`、`filepicker.py` | 动作分发、控制器与任务状态、文件选择、浏览器入口 |
+| `export_plan.py` | 归档选项、日期、来源和目标目录计算 |
+| `web/connection.js`、`web/support.js` | 本机请求、按可见性和任务状态调节查询间隔、固定字段的排查摘要 |
 | `native/mac_launcher.swift` · `native/mac_window.swift` | AppKit 协调进程生命周期，WebKit 负责窗口、菜单、文件选择与受限跳转 |
 | `native/wechat_share/ShareViewController.swift` · `native_share.py` | 可选的 Mac 微信分享扩展、用户选择保存 ZIP、交给主窗口打开 |
 | `file_intake.py` · `web/intake.js` | 接收本机路径或浏览器拖入的单个文件，判断来源、暂存和分派 |
-| `session_workspace.py` · `web/sessions.js` | 分派客户端选择、目录搜索、选段确认和待办恢复 |
+| `session_workspace.py` · `web/sessions.js` · `web/session-list.js` | 分派客户端选择、列表搜索、选段确认和重复报告核验 |
 | `mac_sessions.py` · `native/mac_sessions.swift` · `native/mac_sessions_core.swift` | 按请求检查辅助功能权限、列出可读会话、核对选中的窗口和可见消息 |
 | `local_sessions.py` · `qq_sessions.py` · `web/qq-sessions.js` | 有界扫描导出目录，合并本机 QCE 的好友、群聊与最近会话，筛选与搜索 |
-| `pending_report.py` | 仅在选择本人步骤保存一条本机待办，恢复时复核已保存档案 |
+| `pending_report.py` · `web/pending.js` | 仅在选择本人步骤保存一条本机待办，恢复时复核已保存档案 |
 | `web/workspace.js` · `web/app.js` | 路由、主题、弹窗及导出工作流 |
 | `web/onboarding.js` · `web/onboarding.css` | 首次启动判断、三步交互练习、离线动画与减少动态效果适配 |
 | `web/export.js` · `web/import.js` | 按平台选择导出入口，隔离来源路径，核对微信私聊昵称或群聊来源 |
@@ -40,7 +45,7 @@ v0.5.1 沿用「打开已有档案」和「把来源保存为档案」两条路�
 | `web/report.css` · `web/report.js` | 写入报告的屏幕和打印样式、键盘读图与打印控件 |
 | `report_method.py` · `web/report_method.js` · `web/report_png.js` | 按分析路径生成 SVG 和 PaperBanana 说明，在浏览器本地校验、导入插图和另存报告，不调用外部服务 |
 | `viewer.html` | 归档聊天的离线浏览模板 |
-| `tests/`、`run_tests.py` | 合成数据回归测试和前端交互检查 |
+| `tests/`、`run_tests.py`、`scripts/check.py` | 合成数据回归、前端交互与独立临时环境 |
 | `examples/` | 合成双人会话与本地示例报告 |
 | `vendor/` | 带许可证和固定来源的第三方代码 |
 
@@ -86,6 +91,10 @@ flowchart TD
 2. `sessions/list` 返回当前平台的会话候选和临时 ID。用户点选后，`sessions/read` 请求辅助进程切换到所选会话。通过核对的文字暂留服务进程，页面只拿到本次选择凭据、会话名、数量及核对身份所需的昵称等信息。客户端选择有效期为 10 分钟，关闭或重新列出会话时可清除。返回列表时，`sessions/discard` 只清除凭据匹配的当前预览，保留原列表及其到期时间。前端清空身份、角色和群聊确认，继续使用当前搜索词与保存位置，无需再次调用客户端。
 3. `sessions/export` 以本次凭据取回选段。私聊提交本人序号，群聊单独确认。页面不能传入消息正文或 AI 配置。保存时标明 `historyCompleteness=visible_messages_only`，`skippedRows` 记录采集阶段无法核对的条目数，不并入档案消息量。所有记录都有秒精度时保留秒，否则按分钟处理。原始附件不在采集范围内。
 4. 双人报告要求私聊标记、分析资格及 `identitySource=user_confirmed_display_name`。只纳入时间有效的消息。双人离线报告、AI 预览与报告均注明样本范围和时间精度。群聊选段须有明确的群聊标记，不能把未确认的选段当作群聊。
+
+保存前先确认输出位置可用。失败时保留尚未过期的预览，允许更改路径。过期后重列会话并保留筛选词，只有用户重新选中才读取正文。列表中的同名歧义项不自动选取。
+
+`SessionWorkspace` 将新预览与当前成功结果的选段指纹比较。指纹仅在进程内使用。命中后仍须由历史索引核对原报告，通过才提供打开已有报告的入口。此操作不恢复上次的身份选择、授权或聊天原文。另存会重新走确认和归档流程。
 
 ### 来源适配
 
@@ -162,6 +171,8 @@ flowchart TD
 | 档案与报告 | 保存在本机，独立于临时文件、内存证据与历史索引。移除一条历史记录或清空历史均不删除档案、报告或另存的副本。清空历史同时删除索引和其校验密钥。 |
 
 ### 历史回看与月度对比
+
+历史列表在页面内使用别名、日期、来源和视角等摘要字段匹配关键词。筛选期间不允许清空索引。旧记录缺少来源信息时不补推平台。选择、打开和对比均以报告 ID 为准。
 
 - `GET /api/history` 按生成时间倒序返回摘要与文件可用状态，不公开路径。`GET /history/{id}/report.html` 需要本次会话 Cookie，只返回已登记报告的 HTML。读取前校验索引、目录命名、符号链接和两个文件的内容摘要。文件移走或被修改后拒绝回看和对比。
 - `POST /api/history/alias` 接收 `id` 和 `alias`。本机别名最多 40 个单行可见字符，空字符串清除别名。只更新历史索引，保留原报告中的称呼与关系标记。

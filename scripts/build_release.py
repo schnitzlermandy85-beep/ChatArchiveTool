@@ -13,6 +13,23 @@ import sysconfig
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# Ship a reviewed list. A local run can create private reports beside a
+# source file. Never copy docs/, examples/ or the repository recursively.
+RELEASE_FILES = (
+    'README.md', 'THIRD_PARTY_NOTICES.md',
+    'docs/architecture.md', 'docs/maintenance.md', 'docs/context-validation.md',
+    'docs/design.md', 'docs/relationship-roles.md', 'docs/psychology-requirements.txt',
+    'docs/releases.md', 'docs/release-notes.md', 'docs/validation.md',
+    'docs/images/quick-start.png', 'docs/images/mac-session.png', 'docs/images/session-batches.png',
+    'docs/images/history-search.png', 'docs/images/support.png', 'docs/images/flow-ready.png',
+    'docs/images/flow-complete.png', 'docs/images/analysis.png', 'docs/images/report-mobile.png',
+    'docs/images/paperbanana.png', 'docs/images/onboarding.gif', 'docs/images/qq-routes.png',
+    'docs/images/wechat-identity.png', 'docs/images/review-excerpts.png', 'docs/images/group-ready.png',
+    'examples/sample-report.html', 'examples/synthetic-chat/README.txt',
+    'examples/synthetic-chat/messages.jsonl',
+)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--version', default='dev')
@@ -58,19 +75,7 @@ def main():
     else:
         shutil.copytree(ROOT / 'dist/ChatArchiveTool', stage / 'ChatArchiveTool')
         executable = stage / 'ChatArchiveTool/ChatArchiveTool.exe'
-    # The demo can generate private working files beside the input. Only ship
-    # known examples and the documentation linked by the packaged README.
-    for filename in (
-        'README.md', 'THIRD_PARTY_NOTICES.md', 'docs/architecture.md',
-        'docs/images/mac-session.png', 'docs/context-validation.md', 'docs/relationship-roles.md', 'docs/images/flow-ready.png', 'docs/images/flow-complete.png',
-        'docs/design.md', 'docs/psychology-requirements.txt', 'docs/releases.md',
-        'docs/validation.md', 'docs/images/analysis.png', 'docs/images/report-mobile.png',
-        'docs/images/paperbanana.png', 'docs/images/onboarding.gif',
-        'docs/images/qq-routes.png', 'docs/images/wechat-identity.png',
-        'docs/images/review-excerpts.png', 'docs/images/group-ready.png',
-        'examples/sample-report.html', 'examples/synthetic-chat/README.txt',
-        'examples/synthetic-chat/messages.jsonl',
-    ):
+    for filename in RELEASE_FILES:
         destination = stage / filename
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / filename, destination)

@@ -8,7 +8,9 @@
 | `macos-15`（arm64） | `macOS-AppleSilicon.zip` |
 | `macos-15-intel`（x86_64） | `macOS-Intel.zip` |
 
-CI 使用 Python 3.12。每个任务运行回归测试、前端检查、PyInstaller 打包和打包后 HTTP／合成聊天分析测试。两种 Mac 还会运行 WebKit 窗口测试。[运行环境列表](https://github.com/actions/runner-images#available-images)用于选择构建系统，旧版系统需要另行验收。全部任务成功后，版本标签才会创建一个同时包含三套 ZIP 与校验文件的 GitHub Release。
+CI 使用 Python 3.12 和 Node.js 22。每个任务用 `python scripts/check.py` 执行 Python 回归和两组 Node 检查，再用 PyInstaller 打包并运行打包后 HTTP、页面资源和合成聊天分析测试。两种 Mac 还会运行 WebKit 窗口测试。提交界面改动前可在本机加跑[六组 Chromium 检查](maintenance.md#验证改动)。
+
+[运行环境列表](https://github.com/actions/runner-images#available-images)用于选择构建系统，旧版系统需要另行验收。全部任务成功后，版本标签才会创建一个同时包含三套 ZIP 与校验文件的 GitHub Release。
 
 ## 发布
 
