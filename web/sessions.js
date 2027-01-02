@@ -11,7 +11,7 @@ function setupSessions(config, intake) {
   populateRoleMenu($('client-role'), roles);
   let source, client, preview, busy = false, folderPath = '';
   let request, scope, expiryTimer, deadline = 0;
-  const clientGuide = '通过 Mac 辅助功能读取会话列表。选中会话会切换客户端窗口，只读取可见且能核对的文字，确认后才保存。';
+  const clientGuide = '通过 Mac 辅助功能列出会话。点「已打开」无需切换，选其他会话会切换对话。确认后才保存可见文字。';
   const title = () => client === 'WeChat' ? '微信' : 'QQ';
   const say = (label, warning = false) => {
     $('sessions-note').hidden = !label;
@@ -243,7 +243,9 @@ function setupSessions(config, intake) {
         await window.receiveChatFile(info.path, true, info.sourceReview, origin);
       } else {
         const started = Date.now();
-        const data=await api('sessions/read',{platform:client,id:item.id});
+        const params = {platform:client, id:item.id};
+        if (picker.takeCurrent(item)) params.currentOnly = true;
+        const data = await api('sessions/read', params);
         if (valid() && !help(data)) {
           armExpiry(data, started);
           if (valid()) review(data);

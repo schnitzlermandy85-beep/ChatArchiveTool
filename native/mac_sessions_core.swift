@@ -204,10 +204,8 @@ struct SessionWindow {
         let selected: Bool?
     }
 
-    private func verifiedPane(_ entry: SessionEntry) throws -> VerifiedPane? {
+    private func visibleTitle() throws -> String? {
         guard titles.count == 1, panes.count == 1 else { return nil }
-        let selected = entry.row.selected
-        guard selected != false else { return nil }
         let header = titles[0]
         var name = header.text
         if name.isEmpty && header.role == "AXGroup" {
@@ -215,11 +213,29 @@ struct SessionWindow {
             guard labels.count == 1 else { return nil }
             name = labels[0].text
         }
+        return name
+    }
+
+    private func verifiedPane(_ entry: SessionEntry, knownTitle: String? = nil) throws -> VerifiedPane? {
+        let selected = entry.row.selected
+        guard selected != false else { return nil }
+        let name = try knownTitle ?? visibleTitle()
         // Some clients expose only the title, not AXSelected. A different
         // explicitly selected entry always contradicts that title.
         guard name == entry.name, !sessionRows.contains(where: { $0 !== entry.row && $0.selected == true })
         else { return nil }
         return VerifiedPane(element: panes[0], selected: selected)
+    }
+
+    func listResult(verifyWindow: () throws -> Void) -> [String: Any] {
+        var result: [String: Any] = ["ok": true, "sessions": entries.map(\.summary), "omittedNames": omittedNames]
+        // Entries already exclude every duplicate. Resolve the title once,
+        // then check only its matching row. Never enumerate message rows here.
+        if let title = try? visibleTitle(), let entry = entries.first(where: { $0.name == title }),
+           (try? verifiedPane(entry, knownTitle: title)) != nil, (try? verifyWindow()) != nil {
+            result["currentId"] = entry.id
+        }
+        return result
     }
 
     private static func verifiedMessages(_ match: SessionEntry, pane: VerifiedPane, previous: [ChatElement],

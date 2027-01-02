@@ -23,7 +23,13 @@
 #sessions-items { max-height: min(36vh,360px); overflow: auto; margin-top: 8px; scroll-padding: 5px }
 #sessions-items button:focus-visible { outline-offset: -3px }
 #sessions-reset { min-height: 38px }
-.session-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+.session-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0 }
+.session-current-badge {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 7px;
+  background: var(--soft); color: var(--accent); border-radius: 6px; font-size: 12px;
+}
+.session-current-badge kbd { font: inherit; letter-spacing: .04em }
+#sessions-items .session-current:is(:hover,:focus-visible) .session-current-badge { background: var(--panel) }
 .session-batch { font-size: 11px; color: var(--accent); padding: 2px 6px; background: var(--soft); border-radius: 5px }
 .session-file { width: 100%; font-variant-numeric: tabular-nums }
 .session-range { padding: 12px 14px; background: var(--fill); border-radius: 10px; margin-top: 6px }

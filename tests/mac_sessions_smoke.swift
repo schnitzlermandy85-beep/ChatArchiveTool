@@ -14,7 +14,7 @@ private final class Node: ChatElement {
     var reads = [Bool]()
     var selections = 0
     var onSelect: ((ChatElement?) -> Bool)?
-    var onRead: (() -> Void)?
+    var onRead: (() throws -> Void)?
 
     init(_ role: String, _ id: String = "", _ value: String = "", _ nodes: [Node] = []) {
         self.role = role
@@ -23,9 +23,9 @@ private final class Node: ChatElement {
         self.nodes = nodes
     }
 
-    func children(visibleOnly: Bool) -> [ChatElement] {
+    func children(visibleOnly: Bool) throws -> [ChatElement] {
         reads.append(visibleOnly)
-        onRead?()
+        try onRead?()
         return nodes
     }
 
@@ -60,6 +60,61 @@ private func expect(_ code: SessionFailure, _ operation: () throws -> Void) thro
 
 @main
 private enum Tests {
+    static func currentSessionHint() throws {
+        let other = Node("AXStaticText", "session_item_其他")
+        let target = Node("AXStaticText", "session_item_当前")
+        let hidden = Node("AXStaticText", "session_item_截断…")
+        let list = Node("AXList", "session_list", "", [other, hidden, target])
+        let label = Node("AXStaticText", "", "当前")
+        let header = Node("AXGroup", "big_title_line_h_view", "", [label])
+        let pane = Node("AXTable", "chat_message_list", "", [message("甲", "11:11", "不应读取")])
+        let window = Node("AXWindow", "", "", [list, header, pane])
+        func snapshot() throws -> SessionWindow { try SessionWindow(context: "synthetic", window: window) }
+        let id = try snapshot().entries[1].id
+        func check(_ expected: String?, verify: () throws -> Void = {}) throws {
+            let active = try snapshot()
+            let result = active.listResult(verifyWindow: verify)
+            precondition(result["ok"] as? Bool == true && result["omittedNames"] as? Int == active.omittedNames)
+            precondition((result["sessions"] as! NSArray).isEqual(to: active.entries.map(\.summary)))
+            precondition(result["currentId"] as? String == expected)
+            precondition(pane.reads.isEmpty && list.nodes.allSatisfy { $0.selections == 0 })
+        }
+        try check(id) // No explicit selection information, but one matching title.
+        precondition(header.reads == [false] && id.count == 64)
+        target.selected = true
+        try check(id)
+        try check(nil) { throw SessionFailure.ambiguous_window }
+        try check(nil) { throw SessionFailure.stale }
+        header.onRead = { throw SessionFailure.unavailable }
+        try check(nil)
+        header.onRead = nil
+        other.selected = true
+        try check(nil)
+        other.selected = false
+        hidden.selected = true
+        try check(nil)
+        hidden.selected = false
+        target.selected = false
+        try check(nil)
+        target.selected = true
+        list.nodes.append(Node("AXStaticText", "session_item_当前"))
+        try check(nil)
+        list.nodes.removeLast()
+        header.nodes.append(Node("AXStaticText", "", "附加信息"))
+        try check(nil)
+        let direct = Node("AXStaticText", "chat_title", "不在列表中")
+        window.nodes = [list, direct, pane]
+        try check(nil)
+        direct.value = "当前"
+        try check(id)
+        window.nodes = [list, direct]
+        try check(nil)
+        window.nodes = [list, direct, pane, Node("AXTable", "message_list")]
+        try check(nil)
+        window.nodes = [list, direct, header, pane]
+        try check(nil)
+    }
+
     static func manualContinuation() throws {
         let target = Node("AXStaticText", "session_item_原会话")
         target.label = "群聊"
@@ -340,6 +395,7 @@ private enum Tests {
     }
 
     static func main() throws {
+        try currentSessionHint()
         try manualContinuation()
         visibleCollections()
         try filteredSelectionAndNames()

@@ -142,22 +142,29 @@ enum SessionTool {
                        String(app.launchDate?.timeIntervalSince1970 ?? 0),
                        firstWindow.identifier].joined(separator: "/")
 
-        func snapshot() throws -> SessionWindow {
+        func currentWindow() throws -> AccessibleElement {
             guard !app.isTerminated, !app.isHidden else { throw SessionFailure.stale }
             let window = try root.mainWindow()
             guard CFEqual(firstWindow.element, window.element) else { throw SessionFailure.stale }
-            if command == .extend {
-                guard window.identifier == firstWindow.identifier else { throw SessionFailure.stale }
-                if window.identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   !root.hasOnlyWindow(window) { throw SessionFailure.ambiguous_window }
-            }
+            return window
+        }
+
+        func verifyContinuationWindow(_ window: AccessibleElement) throws {
+            guard window.identifier == firstWindow.identifier else { throw SessionFailure.stale }
+            if window.identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !root.hasOnlyWindow(window) { throw SessionFailure.ambiguous_window }
+        }
+
+        func snapshot() throws -> SessionWindow {
+            let window = try currentWindow()
+            if command == .extend { try verifyContinuationWindow(window) }
             return try SessionWindow(context: context, window: window)
         }
 
         if command == .list {
             let active = try snapshot()
             guard !active.entries.isEmpty || active.omittedNames > 0 else { throw SessionFailure.unavailable }
-            return ["ok": true, "sessions": active.entries.map(\.summary), "omittedNames": active.omittedNames]
+            return active.listResult { try verifyContinuationWindow(currentWindow()) }
         }
         if command == .extend { return try SessionWindow.extend(args[2], snapshot: snapshot) }
         guard command == .read else { throw SessionFailure.invalid }

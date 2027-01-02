@@ -10,7 +10,7 @@ function createSessionList(select) {
   const limit = 200;
   const normalize = value => value.normalize('NFKC').toLowerCase();
   const platformName = {WeChat: '微信', QQ: 'QQ'};
-  let rows = [], kind = '', truncated = false, folder = false;
+  let rows = [], kind = '', truncated = false, folder = false, current = null;
 
   function sizeText(bytes) {
     if (!Number.isSafeInteger(bytes) || bytes < 0) return '';
@@ -28,6 +28,19 @@ function createSessionList(select) {
     name.textContent = item.name;
     const line = document.createElement('span');
     line.className = 'session-name-row';
+    if (item === current) {
+      const badge = document.createElement('span');
+      badge.className = 'session-current-badge';
+      badge.textContent = '已打开';
+      const keys = document.createElement('kbd');
+      keys.textContent = '⌘ ↩';
+      keys.setAttribute('aria-hidden', 'true');
+      badge.append(keys);
+      line.append(badge);
+      button.className = 'session-current';
+      button.title = '只核对已打开的会话。在搜索框按 ⌘ + 回车也可选择。';
+      button.setAttribute('aria-keyshortcuts', 'Meta+Enter');
+    }
     line.append(name);
     const info = document.createElement('small');
     const platform = platformName[item.platform];
@@ -46,12 +59,18 @@ function createSessionList(select) {
         sizeText(item.sizeBytes)].filter(Boolean).join(' · ');
       button.append(file);
     }
-    button.onclick = () => select(item);
+    button.onclick = event => {
+      if (event.detail < 2 && list.contains(button)) select(item);
+    };
     return button;
   }
   function draw() {
     const words = normalize(search.value.trim()).split(/\s+/);
     const shown = rows.filter(row => (!kind || row.item.kind === kind) && words.every(word => row.terms.includes(word)));
+    // Pin before applying the display cap, never before filtering. A hidden
+    // conversation must not be reachable through the shortcut.
+    const index = current ? shown.findIndex(row => row.item === current) : -1;
+    if (index > 0) shown.unshift(shown.splice(index, 1)[0]);
     for (const button of filters)
       button.setAttribute('aria-pressed', String(button.dataset.kindFilter === kind));
     list.replaceChildren(...shown.slice(0, limit).map(row => option(row.item)));
@@ -66,6 +85,7 @@ function createSessionList(select) {
   }
   function clear(keepFilter = false) {
     rows = [];
+    current = null;
     if (!keepFilter) {
       search.value = '';
       kind = '';
@@ -76,6 +96,8 @@ function createSessionList(select) {
   function populate(data, isFolder) {
     folder = isFolder;
     truncated = !!data.truncated;
+    current = !folder && data.currentId && !truncated
+      ? data.sessions.find(item => item.id === data.currentId) : null;
     rows = data.sessions.map(item => ({
       item,
       terms: normalize([item.name, item.kind, platformName[item.platform], item.platform,
@@ -92,6 +114,31 @@ function createSessionList(select) {
     draw();
   }
 
+  function takeCurrent(item) {
+    // The snapshot is single-use, even when opening a different row fails.
+    // Demote in place so that another conversation cannot jump under the pointer.
+    const only = item === current;
+    current = null;
+    const pinned = list.querySelector('.session-current');
+    if (pinned) {
+      pinned.classList.remove('session-current');
+      pinned.querySelector('.session-current-badge').remove();
+      pinned.removeAttribute('aria-keyshortcuts');
+      pinned.removeAttribute('title');
+    }
+    return only;
+  }
+
+  function currentShortcut(event) {
+    if (folder || !event.metaKey || event.key !== 'Enter') return false;
+    event.preventDefault();
+    // Never substitute the focused row or the sole search result.
+    const pinned = list.querySelector('.session-current');
+    if (pinned && (event.target === search || pinned.contains(event.target)) &&
+        !event.repeat && !event.altKey && !event.shiftKey && !event.ctrlKey) pinned.click();
+    return true;
+  }
+
   search.oninput = draw;
   reset.onclick = () => {
     search.value = kind = '';
@@ -103,7 +150,7 @@ function createSessionList(select) {
     draw();
   };
   search.onkeydown = event => {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (event.isComposing || event.keyCode === 229 || currentShortcut(event)) return;
     if (event.key === 'Escape' && (search.value || kind)) {
       event.preventDefault();
       event.stopPropagation();
@@ -118,11 +165,11 @@ function createSessionList(select) {
     else first?.focus();
   };
   list.onkeydown = event => {
-    const current = event.target.closest('button');
-    if (!current || event.isComposing) return;
+    const focused = event.target.closest('button');
+    if (!focused || event.isComposing || event.keyCode === 229 || currentShortcut(event)) return;
     const destinations = {
-      ArrowDown: current.nextElementSibling,
-      ArrowUp: current.previousElementSibling || search,
+      ArrowDown: focused.nextElementSibling,
+      ArrowUp: focused.previousElementSibling || search,
       Home: list.firstElementChild,
       End: list.lastElementChild,
     };
@@ -131,5 +178,5 @@ function createSessionList(select) {
       destinations[event.key]?.focus();
     }
   };
-  return {populate, clear};
+  return {populate, clear, takeCurrent};
 }

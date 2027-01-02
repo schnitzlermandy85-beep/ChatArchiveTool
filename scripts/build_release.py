@@ -21,7 +21,7 @@ RELEASE_FILES = (
     'docs/design.md', 'docs/relationship-roles.md', 'docs/psychology-requirements.txt',
     'docs/releases.md', 'docs/release-notes.md', 'docs/validation.md',
     'docs/images/quick-start.png', 'docs/images/mac-session.png', 'docs/images/mac-overlap.png',
-    'docs/images/session-batches.png',
+    'docs/images/session-batches.png', 'docs/images/mac-current.png',
     'docs/images/history-search.png', 'docs/images/support.png', 'docs/images/flow-ready.png',
     'docs/images/flow-complete.png', 'docs/images/analysis.png', 'docs/images/report-mobile.png',
     'docs/images/paperbanana.png', 'docs/images/onboarding.gif', 'docs/images/qq-routes.png',

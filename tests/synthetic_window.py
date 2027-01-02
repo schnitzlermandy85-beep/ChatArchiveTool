@@ -8,6 +8,10 @@ class SyntheticWindow:
     active = None
     page = 0
 
+    def __init__(self, opened=None):
+        # Each fresh list simulates the user returning to this conversation.
+        self.opened = opened or {}
+
     def run(self, command, platform, session=None):
         if command in ('status', 'request'):
             running, self.started = self.started, True
@@ -19,9 +23,15 @@ class SyntheticWindow:
         if platform == 'QQ':
             choices.append('仅单方发言')
         if command == 'list':
-            return dict(ok=True, omittedNames=2 if platform == 'QQ' else 0,
-                        sessions=[dict(id=str(i)*64, name=name, isGroup=i == 1)
-                                  for i, name in enumerate(choices)])
+            result = dict(ok=True, omittedNames=2 if platform == 'QQ' else 0,
+                          sessions=[dict(id=str(i)*64, name=name, isGroup=i == 1)
+                                    for i, name in enumerate(choices)])
+            if platform in self.opened:
+                item = result['sessions'][choices.index(self.opened[platform])]
+                result['currentId'] = item['id']
+                self.active = (platform, item['id'])
+                self.page = -1  # The first non-switching read returns screen zero.
+            return result
         if command == 'read':
             self.active = (platform, session)
             self.page = 0

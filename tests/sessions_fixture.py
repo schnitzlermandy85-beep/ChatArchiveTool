@@ -32,7 +32,8 @@ if __name__ == '__main__':
         results = iter([None, image.getvalue(), None])
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch('mac_sessions.available', return_value=True))
-            stack.enter_context(patch('mac_sessions._run', SyntheticWindow().run))
+            window = SyntheticWindow({'WeChat': '周五交稿', 'QQ': '读书分享会'})
+            stack.enter_context(patch('mac_sessions._run', window.run))
             stack.enter_context(patch('mac_capture.capture_region', side_effect=pick))
             stack.enter_context(patch('screenshot_import.capability', return_value=True))
             vision=SimpleNamespace(run=lambda *a,**kw: SimpleNamespace(returncode=0, stdout=json.dumps(lines).encode()))

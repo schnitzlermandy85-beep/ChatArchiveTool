@@ -100,7 +100,7 @@ struct WindowSmoke {
             }
             let group = scenario == "QQ"
             click(group ? "#tour-export" : "#tour-wechat")
-            click(group ? "#sessions-items button:nth-child(2):enabled" : "#sessions-items button:first-child:enabled")
+            click(group ? "#sessions-items button.session-current:first-child:enabled" : "#sessions-items button:first-child:enabled")
             waitForElement("#sessions-start:disabled")
             if group {
                 click("#sessions-group:enabled")

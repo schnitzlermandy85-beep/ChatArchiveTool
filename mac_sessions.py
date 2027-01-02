@@ -95,6 +95,7 @@ class ClientSessions:
                 self._timer.cancel()
                 self._timer = None
             self._listing_id = None
+            self._current_id = None
             self.platform = self.preview = None
             self.items = {}
             self.deadline = 0
@@ -148,6 +149,9 @@ class ClientSessions:
         if platform not in PLATFORMS or command not in ('status', 'request', 'list', 'read'):
             raise ValueError('请选择微信或 QQ。')
         expected = {'platform', 'id'} if command == 'read' else {'platform'}
+        current_only = command == 'read' and body.get('currentOnly') is True
+        if current_only:
+            expected.add('currentOnly')
         if set(body) != expected:
             raise ValueError('请重新选择会话。')
         selected = None
@@ -157,6 +161,11 @@ class ClientSessions:
                 selected = self.items.get(body['id']) if isinstance(body['id'], str) else None
                 if self.platform != platform or not selected:
                     raise SessionExpired(EXPIRED)
+                if current_only and body['id'] != self._current_id:
+                    raise ValueError('无法核对已打开的会话，请刷新会话列表。')
+                # Any read can make the list's one-time indication obsolete,
+                # including a failed attempt to change the client selection.
+                self._current_id = None
                 self.preview = None
                 self._request = object()
             elif command == 'list':
@@ -165,10 +174,18 @@ class ClientSessions:
 
         # Keep the helper and parsing outside the lock. The list can still
         # expire while a window responds, and closing the app must not wait.
-        data = _run(command, platform, selected[0] if selected else None)
+        # The native extend command only verifies and reads the *open* pane.
+        # Here it supplies the first screen. Never retry with a switching read.
+        data = _run('extend' if current_only else command, platform, selected[0] if selected else None)
         if stop.is_set():
             raise Cancelled('已停止读取。')
         if not data['ok']:
+            if current_only and data.get('code') in ('stale', 'unverified', 'ambiguous_window'):
+                return {
+                    'ok': False,
+                    'code': data['code'],
+                    'error': '无法确认当前窗口仍是这段会话，未切换对话。请核对客户端后点「刷新会话」。',
+                }
             return {
                 'ok': False,
                 'code': str(data.get('code', 'unavailable'))[:40],
@@ -192,6 +209,7 @@ class ClientSessions:
                 raise Cancelled('已停止读取。')
             if command == 'list':
                 self._listing_id = secrets.token_urlsafe(20)
+                self._current_id = result.get('currentId')
                 result['listingId'] = self._listing_id
                 self.platform, self.items = platform, items
             else:
@@ -230,6 +248,14 @@ class ClientSessions:
                 }
             )
         result = {'ok': True, 'sessions': sessions, 'truncated': len(data['sessions']) > 2000}
+        current = data.get('currentId')
+        if isinstance(current, str) and not result['truncated']:
+            matches = [handle for handle, row in items.items() if row[0] == current]
+            if len(matches) == 1:
+                handle = matches[0]
+                name = items[handle][1]
+                if sum(row[1] == name for row in items.values()) == 1:
+                    result['currentId'] = handle
         omitted = data.get('omittedNames')
         if type(omitted) is int and 0 < omitted <= 2000:
             result['omittedNames'] = omitted

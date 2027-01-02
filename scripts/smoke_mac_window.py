@@ -20,7 +20,7 @@ def scenario(test, platform_name, directory):
     # launching the service so a regression can never inspect a running client.
     from web_app import make_server
 
-    window = SyntheticWindow()
+    window = SyntheticWindow({'QQ': '读书分享会'})
     window.trusted = window.started = True
     with patch.dict(os.environ, CHATARCHIVE_DATA_DIR=str(directory)), \
             patch('mac_sessions.available', return_value=True), \
@@ -43,8 +43,9 @@ def scenario(test, platform_name, directory):
                 assert controller.last is None, 'Opening a file must not start an export'
                 assert summary['demo'] and sum(summary['sentiment'].values()) == 1724
                 return
+            first_read = 'extend' if platform_name == 'QQ' else 'read'
             assert [call.args[:2] for call in helper.call_args_list] == [
-                (operation, platform_name) for operation in ('status', 'list', 'read', 'extend')]
+                (operation, platform_name) for operation in ('status', 'list', first_read, 'extend')]
             assert snapshot['summary']['historyCompleteness'] == 'visible_messages_only'
             if platform_name == 'WeChat':
                 assert snapshot['summary']['visibleScreenCount'] == 2

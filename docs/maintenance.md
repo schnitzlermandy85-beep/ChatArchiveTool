@@ -68,6 +68,7 @@ python scripts/check.py
 | 窗口中途关闭、按钮请求中断 | `python -m unittest discover -s tests -p test_web_http.py` | JSON 接收不全时禁止分派。发送响应时断开不重试操作，保留业务层异常处理 |
 | 首页、选会话、报告或历史 | `python scripts/check.py --browser` | 基础三组加 Chromium 六组，已有基础结果时可用 `--only-browser` |
 | Mac 辅助功能解析 | `python scripts/build_mac_sessions.py` | 编译 Swift 并验证合成树，不读取真实聊天 |
+| 已打开会话置顶或快捷键 | `python -m unittest discover -s tests -p test_current_session.py` | 检查临时 ID、一次性标记、只读首屏。浏览器测试 `current_session_checks.cjs` 检查过滤、显示上限与键盘 |
 | 追加和撤销 | `python -m unittest discover -s tests -p test_session_extend.py` | 同时检查 `test_mac_overlap.py`、`test_session_lifetime.py`、`test_multiscreen_report.py` 与浏览器的 `screen_checks.cjs` |
 | Mac 原生窗口 | `python scripts/smoke_mac_window.py` | 需要图形会话和 Swift，实际 WebKit 搭配模拟客户端 |
 | 随包文档、截图和示例 | `python -m unittest discover -s tests -p test_release_files.py` | 版本号、公开文件清单、相对链接 |
